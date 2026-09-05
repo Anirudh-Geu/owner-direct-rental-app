@@ -1,0 +1,487 @@
+# Database Schema and Indexes
+
+Owner-Direct Rental Marketplace
+
+## 1. Conventions
+
+- Database: MongoDB Atlas.
+- ODM: Mongoose with TypeScript types and Zod DTO validation at API boundaries.
+- Primary key: MongoDB `_id` ObjectId unless noted.
+- Common fields: `createdAt`, `updatedAt`, `deletedAt`, `schemaVersion`.
+- Soft deletion is required for user-visible business records unless privacy deletion requires hard deletion or anonymization.
+- Exact addresses, phone hashes, support-private content, and sensitive operational records shall be encrypted or hashed according to sensitivity.
+- Public search DTOs must be projected from approved public fields only.
+- First-release property posting uses phone-verified self-declaration. There is no mandatory or hidden ownership, identity, property-control, Aadhaar, registry, electricity bill, tax receipt, lease, management, or authorization document upload collection.
+- "OwnerDirect" is only a temporary internal codename. Brand names, package identifiers, domains, emails, support contacts, emergency contacts, moderator identities, and budget thresholds belong in configuration, not hardcoded application constants.
+
+## 2. Retention Policy Requiring Legal Review
+
+| Data category | Retention |
+| --- | --- |
+| Normal chat messages | Retain for 2 years or until justified deletion |
+| Reports and appeal records | Retain for 3 years |
+| Security and admin audit logs | Retain for 3 years |
+| Deleted-account operational records | Delete or anonymize within 30 days |
+| Backups | Maximum rolling retention of 30 days |
+| Legal disputes or lawful requests | Documented legal hold may override ordinary retention |
+
+## 3. Collections
+
+### 3.1 `users`
+
+```ts
+{
+  _id: ObjectId,
+  firebaseUid: string,
+  phoneHash: string,
+  phoneCountryCode: "IN",
+  phoneVerifiedAt?: Date,
+  roles: ("seeker" | "owner" | "pg_manager" | "moderator" | "support" | "privacy_admin" | "admin")[],
+  activeRole: "seeker" | "owner" | "pg_manager",
+  displayName?: string,
+  avatarMediaId?: ObjectId,
+  language: "en" | "hi",
+  age18DeclaredAt?: Date,
+  status: "active" | "warned" | "suspended" | "banned" | "deletion_pending" | "deleted",
+  statusReason?: string,
+  memberSince: Date,
+  ownerProfile?: {
+    businessName?: string,
+    managerName?: string,
+    displayedStaffContact?: { name: string, role?: string, phoneMasked?: string },
+    responseRatePct?: number,
+    typicalResponseMinutes?: number,
+    activeListingCount?: number
+  },
+  seekerProfile?: {
+    preferredCities?: string[],
+    preferredCategories?: string[]
+  },
+  consentVersions: {
+    terms: string,
+    privacy: string,
+    marketing?: string,
+    listingDeclaration?: string
+  },
+  lastSeenAt?: Date,
+  deletedAt?: Date
+}
+```
+
+Indexes:
+
+- Unique `{ firebaseUid: 1 }`
+- Unique `{ phoneHash: 1 }`
+- `{ roles: 1, status: 1 }`
+- `{ status: 1, createdAt: -1 }`
+- `{ deletedAt: 1 }` sparse
+
+### 3.2 `userDevices`
+
+Indexes: `{ userId: 1, lastSeenAt: -1 }`, `{ deviceHash: 1 }`, `{ "pushTokens.tokenHash": 1 }`
+
+### 3.3 `consentRecords`
+
+Append-only record of terms, privacy, marketing, age, and listing declaration consent.
+
+Indexes: `{ userId: 1, consentType: 1, grantedAt: -1 }`, `{ consentType: 1, version: 1 }`
+
+### 3.4 `locations`
+
+Stores states, cities, localities, aliases, landmarks, colleges, office hubs, transit points, and service areas.
+
+Indexes:
+
+- Unique `{ type: 1, slug: 1, parentId: 1 }`
+- Text `{ name: "text", aliases: "text" }`
+- `{ citySlug: 1, type: 1, active: 1 }`
+- `{ geo: "2dsphere" }`
+- `{ polygon: "2dsphere" }`
+
+### 3.5 `properties`
+
+```ts
+{
+  _id: ObjectId,
+  ownerId: ObjectId,
+  managerIds: ObjectId[],
+  category: "pg_bed" | "shared_room" | "independent_room" | "studio_1rk" | "flat" | "independent_house",
+  publisherRole: "property_owner" | "pg_manager",
+  title: string,
+  description: string,
+  status: "draft" | "automated_check" | "pending_manual_review" | "changes_requested" | "rejected" | "live" | "reported" | "temporarily_hidden" | "suspended" | "occupied" | "expired" | "deleted",
+  visibility: "private" | "public_approx_area",
+  zeroBrokerageClaimed: boolean,
+  declarationId?: ObjectId,
+  location: {
+    point: { type: "Point", coordinates: [number, number] },
+    approximatePoint: { type: "Point", coordinates: [number, number] },
+    state: string,
+    city: string,
+    citySlug: string,
+    locality: string,
+    postalCode?: string,
+    addressEncrypted: string,
+    addressNormalizedHash: string,
+    landmarkRefs: ObjectId[],
+    neighborhoodNotes?: string
+  },
+  cost: {
+    baseRent: number,
+    maintenance?: number,
+    mealCharge?: number,
+    electricityMethod: "included" | "metered" | "fixed" | "actuals" | "not_included",
+    electricityFixed?: number,
+    water?: number,
+    wifi?: number,
+    otherRecurring: { label: string, amount: number }[],
+    deposit: number,
+    estimatedMonthlyTotal: number,
+    estimatedBeforeMoveIn: number,
+    currency: "INR"
+  },
+  details: {
+    furnishing?: "unfurnished" | "semi_furnished" | "furnished",
+    floor?: number,
+    totalFloors?: number,
+    sizeSqFt?: number,
+    sharingCount?: number,
+    availabilityDate: Date,
+    minimumStayMonths?: number,
+    noticePeriodDays?: number,
+    lockInMonths?: number
+  },
+  policies: {
+    genderPolicy?: "male" | "female" | "any" | "family" | "other",
+    tenantPreference?: string[],
+    meals?: "included" | "available_paid" | "not_available",
+    cooking?: "allowed" | "not_allowed" | "limited",
+    smoking?: "allowed" | "not_allowed",
+    pets?: "allowed" | "not_allowed" | "case_by_case",
+    curfew?: string,
+    visitorPolicy?: string,
+    houseRules: string[]
+  },
+  amenities: string[],
+  mediaIds: ObjectId[],
+  coverMediaId?: ObjectId,
+  trustSignals: {
+    phoneVerifiedAt?: Date,
+    selfDeclaredPublisherRole: "property_owner" | "pg_manager",
+    zeroBrokerageClaimed: boolean,
+    availabilityLastConfirmedAt?: Date
+  },
+  freshness: {
+    lastConfirmedAt?: Date,
+    nextConfirmationDueAt?: Date,
+    missedReminderCount: number,
+    staleSuppressedAt?: Date
+  },
+  automatedChecks: {
+    latestRunId?: ObjectId,
+    riskScore: number,
+    flags: string[],
+    passedRequiredFields: boolean,
+    passedPhotoValidation: boolean,
+    passedDuplicateSpamChecks: boolean,
+    passedProhibitedContentChecks: boolean
+  },
+  metrics: {
+    viewCount: number,
+    favoriteCount: number,
+    contactRequestCount: number,
+    visitRequestCount: number,
+    ownerResponseRatePct?: number
+  },
+  searchCard: {
+    rent: number,
+    estimatedMonthlyTotal: number,
+    locality: string,
+    primaryPhotoUrl?: string,
+    availabilityDate: Date,
+    trustSummary: string[]
+  },
+  version: number,
+  submittedAt?: Date,
+  liveAt?: Date,
+  expiresAt?: Date,
+  deletedAt?: Date
+}
+```
+
+Indexes:
+
+- `{ "location.point": "2dsphere" }`
+- `{ "location.approximatePoint": "2dsphere" }`
+- `{ status: 1, category: 1, "location.citySlug": 1, "details.availabilityDate": 1 }`
+- `{ status: 1, "location.citySlug": 1, "cost.baseRent": 1 }`
+- `{ status: 1, "location.citySlug": 1, "cost.estimatedBeforeMoveIn": 1 }`
+- `{ status: 1, "freshness.lastConfirmedAt": -1 }`
+- `{ ownerId: 1, status: 1, updatedAt: -1 }`
+- `{ "automatedChecks.riskScore": -1, status: 1 }`
+- `{ "location.addressNormalizedHash": 1 }`
+- Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
+
+### 3.6 `publisherDeclarations`
+
+Records the self-declaration required before posting.
+
+```ts
+{
+  _id: ObjectId,
+  userId: ObjectId,
+  propertyId: ObjectId,
+  publisherRole: "property_owner" | "pg_manager",
+  declarationTextVersion: string,
+  declarationTextHash: string,
+  declaredNoBrokerage: boolean,
+  acceptedAt: Date,
+  ipHash?: string,
+  deviceHash?: string
+}
+```
+
+Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTextVersion: 1 }`
+
+### 3.7 `automatedCheckRuns`
+
+```ts
+{
+  _id: ObjectId,
+  propertyId: ObjectId,
+  triggeredBy: ObjectId | "system",
+  trigger: "submit" | "edit" | "renew" | "report" | "scheduled",
+  result: "passed_publish" | "pending_manual_review" | "failed_changes_required" | "failed_rejected",
+  riskScore: number,
+  signals: {
+    repeatedBrokerReports?: boolean,
+    manyUnrelatedPropertiesOrCities?: boolean,
+    duplicateAddress?: boolean,
+    duplicatePhotos?: boolean,
+    duplicateDescription?: boolean,
+    brokerageLanguage?: boolean,
+    phoneNumberInImages?: boolean,
+    suspiciousDeviceGraph?: boolean,
+    advancePaymentDemand?: boolean,
+    frequentDeleteRepost?: boolean,
+    prohibitedContent?: boolean
+  },
+  notes: string[],
+  createdAt: Date
+}
+```
+
+Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, riskScore: -1, createdAt: -1 }`, `{ "signals.brokerageLanguage": 1 }`, `{ "signals.phoneNumberInImages": 1 }`
+
+### 3.8 `propertyVersions`
+
+Immutable review/change snapshots.
+
+Indexes: `{ propertyId: 1, version: -1 }`, `{ createdAt: -1 }`
+
+### 3.9 `units`
+
+Room/bed inventory for PG and shared listings.
+
+Indexes: `{ propertyId: 1, status: 1 }`, `{ propertyId: 1, roomType: 1 }`, `{ status: 1, availabilityDate: 1, bedAvailable: -1 }`
+
+### 3.10 `mediaAssets`
+
+Listing photos, avatars, report attachments, support attachments, and future-reserved listing video metadata. First-release public listing media is photo-only; no first-release endpoint or screen exposes listing video upload.
+
+```ts
+{
+  _id: ObjectId,
+  ownerId: ObjectId,
+  propertyId?: ObjectId,
+  purpose: "listing_public_photo" | "report_attachment" | "support_attachment" | "avatar" | "listing_video_future_reserved",
+  type: "image" | "video",
+  provider: "cloudinary",
+  providerInterfaceVersion: string,
+  publicId: string,
+  secureUrl?: string,
+  private: boolean,
+  label?: "cover" | "sleeping_area" | "bathroom" | "kitchen_common" | "exterior_entrance" | "other",
+  moderationStatus: "pending" | "approved" | "rejected" | "hidden",
+  metadataStripped: boolean,
+  perceptualHash?: string,
+  containsPhoneNumber?: boolean,
+  fileSignature: string,
+  sizeBytes: number,
+  width?: number,
+  height?: number,
+  durationSeconds?: number,
+  videoProcessingStatus?: "future_reserved" | "pending" | "processed" | "failed",
+  deletedAt?: Date
+}
+```
+
+Indexes: `{ propertyId: 1, purpose: 1, moderationStatus: 1 }`, `{ ownerId: 1, createdAt: -1 }`, `{ perceptualHash: 1 }` sparse, `{ containsPhoneNumber: 1 }`
+
+### 3.11 `favorites`
+
+Indexes: unique `{ userId: 1, propertyId: 1 }`, `{ userId: 1, createdAt: -1 }`, `{ propertyId: 1 }`
+
+### 3.12 `savedSearches`
+
+Indexes: `{ userId: 1, status: 1, updatedAt: -1 }`, `{ status: 1, alertCadence: 1, lastEvaluatedAt: 1 }`, `{ "query.citySlug": 1, status: 1 }`
+
+### 3.13 `contactRequests`
+
+Indexes: unique partial `{ propertyId: 1, seekerId: 1, status: 1 }` for active requests, `{ ownerId: 1, status: 1, createdAt: -1 }`, `{ seekerId: 1, createdAt: -1 }`
+
+### 3.14 `conversations`
+
+Indexes: unique `{ propertyId: 1, seekerId: 1, ownerId: 1 }`, `{ seekerId: 1, lastMessageAt: -1 }`, `{ ownerId: 1, lastMessageAt: -1 }`, `{ state: 1, lastMessageAt: -1 }`
+
+### 3.15 `messages`
+
+```ts
+{
+  _id: ObjectId,
+  conversationId: ObjectId,
+  senderId: ObjectId,
+  type: "text" | "quick_question" | "media" | "system",
+  text?: string,
+  quickQuestionKey?: "publisher_role_confirm" | "brokerage_confirm" | "availability_confirm" | "complete_monthly_cost" | "visit_request" | "exact_location_request",
+  mediaId?: ObjectId,
+  moderation: {
+    flags: string[],
+    advancePaymentDemand?: boolean,
+    hiddenAt?: Date,
+    hiddenBy?: ObjectId,
+    reportIds: ObjectId[]
+  },
+  deliveredAt?: Date,
+  readBy: { userId: ObjectId, readAt: Date }[],
+  deletedAt?: Date,
+  retainUntil?: Date,
+  legalHoldId?: ObjectId,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: `{ conversationId: 1, createdAt: -1 }`, `{ senderId: 1, createdAt: -1 }`, `{ "moderation.flags": 1, createdAt: -1 }`, `{ "moderation.advancePaymentDemand": 1 }`, `{ retainUntil: 1 }`
+
+### 3.16 `visitRequests`
+
+Indexes: `{ propertyId: 1, status: 1, createdAt: -1 }`, `{ seekerId: 1, status: 1, createdAt: -1 }`, `{ ownerId: 1, status: 1, finalTime: 1 }`, `{ finalTime: 1, status: 1 }`
+
+### 3.17 `blocks`
+
+Indexes: unique `{ blockerId: 1, blockedId: 1 }`, `{ blockedId: 1, createdAt: -1 }`
+
+### 3.18 `reports`
+
+```ts
+{
+  _id: ObjectId,
+  reporterId: ObjectId,
+  targetType: "property" | "media" | "message" | "conversation" | "user" | "visit",
+  targetId: ObjectId,
+  category: "broker_pretending_owner" | "brokerage_demanded" | "fake_listing" | "duplicate_listing" | "incorrect_price_or_hidden_charges" | "property_unavailable" | "wrong_property_information" | "wrong_or_copied_photographs" | "advance_payment_requested" | "harassment_or_threat" | "unsafe_property_or_visit" | "spam" | "other",
+  details?: string,
+  attachmentMediaIds: ObjectId[],
+  severity: 1 | 2 | 3 | 4 | 5,
+  status: "submitted" | "triaged" | "investigating" | "action_taken" | "dismissed" | "escalated" | "closed",
+  assigneeId?: ObjectId,
+  decision?: string,
+  decidedBy?: ObjectId,
+  decidedAt?: Date,
+  dueAt?: Date,
+  retainUntil?: Date,
+  legalHoldId?: ObjectId,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: `{ status: 1, severity: -1, createdAt: 1 }`, `{ targetType: 1, targetId: 1, status: 1 }`, `{ reporterId: 1, createdAt: -1 }`, `{ assigneeId: 1, status: 1, createdAt: 1 }`, `{ category: 1, createdAt: -1 }`, `{ retainUntil: 1 }`
+
+### 3.19 `reviewDecisions`
+
+```ts
+{
+  _id: ObjectId,
+  targetType: "property" | "media" | "report" | "appeal" | "user",
+  targetId: ObjectId,
+  reviewerId: ObjectId,
+  decision: "approved" | "more_information_required" | "rejected" | "temporarily_hidden" | "suspended" | "restored" | "upheld" | "overturned",
+  standardizedReason: "approved" | "more_information_required" | "self_declaration_missing_or_invalid" | "information_mismatch" | "duplicate_listing" | "broker_or_unauthorized_intermediary" | "incorrect_or_hidden_pricing" | "misleading_description" | "property_unavailable_or_stale" | "prohibited_or_unsafe_content" | "privacy_sensitive_information_exposed" | "inappropriate_or_copied_media" | "suspected_scam_or_advance_payment_fraud" | "location_mismatch" | "other",
+  notes?: string,
+  beforeSummary?: Record<string, unknown>,
+  afterSummary?: Record<string, unknown>,
+  linkedDecisionId?: ObjectId,
+  retainUntil?: Date,
+  createdAt: Date
+}
+```
+
+Indexes: `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ reviewerId: 1, createdAt: -1 }`, `{ decision: 1, createdAt: -1 }`, `{ retainUntil: 1 }`
+
+### 3.20 `appeals`
+
+Indexes: `{ targetType: 1, targetId: 1, status: 1 }`, `{ appellantId: 1, createdAt: -1 }`, `{ status: 1, dueAt: 1 }`, `{ retainUntil: 1 }`
+
+### 3.21 `notifications`
+
+Indexes: `{ userId: 1, createdAt: -1 }`, `{ status: 1, nextAttemptAt: 1 }`, `{ eventType: 1, createdAt: -1 }`, `{ providerId: 1 }` sparse
+
+### 3.22 `supportTickets`
+
+Indexes: `{ requesterId: 1, createdAt: -1 }`, `{ status: 1, priority: -1, updatedAt: 1 }`, `{ assigneeId: 1, status: 1 }`
+
+### 3.23 `dataRequests`
+
+Data export, correction, and deletion requests. Requester authentication is required where applicable; this is not property publisher document verification.
+
+Indexes: `{ userId: 1, type: 1, createdAt: -1 }`, `{ status: 1, dueAt: 1 }`, `{ publicRequestTokenHash: 1 }` sparse
+
+### 3.24 `auditLogs`
+
+Append-only records for automated checks, moderation, role changes, exports, deletions, bans, suspensions, and sensitive actions.
+
+Indexes: `{ actorId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ action: 1, createdAt: -1 }`, `{ createdAt: -1 }`, `{ retainUntil: 1 }`
+
+### 3.25 `featureFlags`
+
+Indexes: unique `{ key: 1 }`, `{ enabled: 1 }`
+
+### 3.26 `rateLimitCounters`
+
+Indexes: unique `{ key: 1, windowStart: 1 }`, TTL `{ expiresAt: 1 }`
+
+### 3.27 `analyticsEvents`
+
+Privacy-safe event stream. No exact addresses, phone numbers, message bodies, sensitive attachment data, or free-form support text.
+
+Indexes: `{ name: 1, occurredAt: -1 }`, `{ userId: 1, occurredAt: -1 }` sparse, `{ citySlug: 1, occurredAt: -1 }`
+
+### 3.28 `requiredFieldMatrices`
+
+Configurable backend-enforced required fields by category and workflow step. First-release matrices exclude document-verification fields.
+
+Indexes: unique `{ category: 1, version: 1 }`, `{ category: 1, status: 1 }`
+
+### 3.29 `publicFormSubmissions`
+
+Owner onboarding and wait-list forms from the public website.
+
+Indexes: `{ formType: 1, status: 1, createdAt: -1 }`, `{ citySlug: 1, formType: 1, createdAt: -1 }`, `{ phoneHash: 1 }` sparse, `{ emailHash: 1 }` sparse
+
+### 3.30 `providerBudgets`
+
+Provider-level spend targets and alert thresholds.
+
+Indexes: unique `{ environment: 1, provider: 1 }`, `{ environment: 1, lastAlertPct: 1 }`
+
+### 3.31 `legalHolds`
+
+Indexes: `{ targetType: 1, targetId: 1, status: 1 }`, `{ status: 1, createdAt: -1 }`
+
+### 3.32 `appConfigs`
+
+Environment and runtime configuration that must not be hardcoded.
+
+Indexes: unique `{ environment: 1, key: 1 }`
