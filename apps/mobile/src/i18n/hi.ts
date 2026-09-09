@@ -1,0 +1,1 @@
+export const hi={app:{welcome:'स्वागत है',foundation:'ऐप की बुनियाद तैयार है।'},state:{loading:'लोड हो रहा है',empty:'अभी दिखाने के लिए कुछ नहीं है',error:'कुछ गलत हो गया',retry:'फिर कोशिश करें'}} as const;

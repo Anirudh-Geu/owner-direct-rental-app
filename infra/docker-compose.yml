@@ -1,0 +1,12 @@
+services:
+  mongodb:
+    image: mongo:8.0
+    ports: ["27017:27017"]
+    volumes: ["mongo-data:/data/db"]
+    healthcheck: {test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ping:1}).ok"], interval: 10s, timeout: 5s, retries: 5}
+  redis:
+    image: redis:8-alpine
+    ports: ["6379:6379"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: ["redis-data:/data"]
+volumes: {mongo-data: {}, redis-data: {}}

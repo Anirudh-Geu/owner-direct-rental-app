@@ -1,0 +1,3 @@
+import type{ExpoConfig,ConfigContext}from'expo/config';
+const required=(name:string)=>{const value=process.env[name];if(!value)throw new Error(`${name} is required`);return value};
+export default({config}:ConfigContext):ExpoConfig=>({...config,name:required('EXPO_PUBLIC_APP_NAME'),slug:required('EXPO_PUBLIC_APP_SLUG'),scheme:required('EXPO_PUBLIC_APP_SCHEME'),version:'0.1.0',orientation:'portrait',userInterfaceStyle:'light',plugins:['expo-router',['expo-build-properties',{ios:{deploymentTarget:'15.1'},android:{minSdkVersion:29}}]],experiments:{typedRoutes:true},ios:{supportsTablet:true,bundleIdentifier:required('IOS_BUNDLE_IDENTIFIER')},android:{package:required('ANDROID_PACKAGE_IDENTIFIER')},web:{bundler:'metro'}});

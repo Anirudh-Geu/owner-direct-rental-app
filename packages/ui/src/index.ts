@@ -1,0 +1,1 @@
+export const lightTheme={colors:{background:'#FFFFFF',surface:'#F5F7FA',text:'#17202A',muted:'#52606D',primary:'#075985',onPrimary:'#FFFFFF',danger:'#B42318',border:'#CBD5E1'},spacing:{xs:4,sm:8,md:16,lg:24,xl:32},radius:{sm:6,md:10,lg:16}} as const;

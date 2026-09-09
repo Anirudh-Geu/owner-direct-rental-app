@@ -1,0 +1,1 @@
+export const en={app:{welcome:'Welcome',foundation:'The application foundation is ready.'},state:{loading:'Loading',empty:'Nothing to show yet',error:'Something went wrong',retry:'Try again'}} as const;

@@ -1,0 +1,6 @@
+node_modules
+dist
+.expo
+coverage
+*.zip
+pnpm-lock.yaml
