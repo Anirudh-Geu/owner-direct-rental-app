@@ -1,0 +1,36 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions: {contents: read, pull-requests: read}
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: {version: 10.28.1}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: pnpm}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+        env:
+          APP_ENV: test
+          EXPO_PUBLIC_APP_NAME: Rental Marketplace CI
+          EXPO_PUBLIC_APP_SLUG: rental-marketplace-ci
+          EXPO_PUBLIC_APP_SCHEME: rentalmarketplaceci
+          EXPO_PUBLIC_API_BASE_URL: http://localhost:3000/api/v1
+          IOS_BUNDLE_IDENTIFIER: com.example.rentalmarketplace
+          ANDROID_PACKAGE_IDENTIFIER: com.example.rentalmarketplace
+      - run: pnpm audit --audit-level high
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: gitleaks/gitleaks-action@v2
+        env: {GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
