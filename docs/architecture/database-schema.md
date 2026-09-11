@@ -32,7 +32,7 @@ Owner-Direct Rental Marketplace
 ```ts
 {
   _id: ObjectId,
-  firebaseUid: string,
+  providerUid: string,
   phoneHash: string,
   phoneCountryCode: "IN",
   phoneVerifiedAt?: Date,
@@ -58,9 +58,10 @@ Owner-Direct Rental Marketplace
     preferredCategories?: string[]
   },
   consentVersions: {
-    terms: string,
-    privacy: string,
+    terms?: string,
+    privacy?: string,
     marketing?: string,
+    age?: string,
     listingDeclaration?: string
   },
   lastSeenAt?: Date,
@@ -70,7 +71,7 @@ Owner-Direct Rental Marketplace
 
 Indexes:
 
-- Unique `{ firebaseUid: 1 }`
+- Unique `{ providerUid: 1 }`
 - Unique `{ phoneHash: 1 }`
 - `{ roles: 1, status: 1 }`
 - `{ status: 1, createdAt: -1 }`
@@ -452,35 +453,43 @@ Indexes: unique `{ key: 1 }`, `{ enabled: 1 }`
 
 Indexes: unique `{ key: 1, windowStart: 1 }`, TTL `{ expiresAt: 1 }`
 
-### 3.27 `analyticsEvents`
+### 3.27 `otpAttempts` and `otpLocks`
+
+Phase 2 OTP abuse-control records for hashed phone, device, and IP counters. Raw phone numbers and OTP codes are not stored.
+
+`otpAttempts` indexes: `{ phoneHash: 1, at: -1 }`, `{ deviceHash: 1, at: -1 }`, `{ ipHash: 1, at: -1 }`, TTL `{ expiresAt: 1 }`
+
+`otpLocks` indexes: unique `{ key: 1 }`, TTL `{ expiresAt: 1 }`
+
+### 3.28 `analyticsEvents`
 
 Privacy-safe event stream. No exact addresses, phone numbers, message bodies, sensitive attachment data, or free-form support text.
 
 Indexes: `{ name: 1, occurredAt: -1 }`, `{ userId: 1, occurredAt: -1 }` sparse, `{ citySlug: 1, occurredAt: -1 }`
 
-### 3.28 `requiredFieldMatrices`
+### 3.29 `requiredFieldMatrices`
 
 Configurable backend-enforced required fields by category and workflow step. First-release matrices exclude document-verification fields.
 
 Indexes: unique `{ category: 1, version: 1 }`, `{ category: 1, status: 1 }`
 
-### 3.29 `publicFormSubmissions`
+### 3.30 `publicFormSubmissions`
 
 Owner onboarding and wait-list forms from the public website.
 
 Indexes: `{ formType: 1, status: 1, createdAt: -1 }`, `{ citySlug: 1, formType: 1, createdAt: -1 }`, `{ phoneHash: 1 }` sparse, `{ emailHash: 1 }` sparse
 
-### 3.30 `providerBudgets`
+### 3.31 `providerBudgets`
 
 Provider-level spend targets and alert thresholds.
 
 Indexes: unique `{ environment: 1, provider: 1 }`, `{ environment: 1, lastAlertPct: 1 }`
 
-### 3.31 `legalHolds`
+### 3.32 `legalHolds`
 
 Indexes: `{ targetType: 1, targetId: 1, status: 1 }`, `{ status: 1, createdAt: -1 }`
 
-### 3.32 `appConfigs`
+### 3.33 `appConfigs`
 
 Environment and runtime configuration that must not be hardcoded.
 

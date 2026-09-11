@@ -1,2 +1,28 @@
-import 'dotenv/config';import {parseEnvironment} from '@rental/config';import {createApp} from './app.js';import {DevelopmentAuthenticationProvider} from './auth/development.js';import {connectDatabase,disconnectDatabase} from './db/mongoose.js';
-const env=parseEnvironment(process.env);if(env.AUTH_PROVIDER!=='development')throw new Error('Firebase Admin verifier must be configured before starting with AUTH_PROVIDER=firebase');const auth=new DevelopmentAuthenticationProvider(env.APP_ENV,env.DEV_AUTH_ENABLED);const app=createApp(env,auth);await connectDatabase(env.MONGODB_URI);const server=app.listen(env.API_PORT,()=>process.stdout.write(`API listening on ${env.API_PORT}\n`));let stopping=false;const shutdown=async(signal:string)=>{if(stopping)return;stopping=true;server.close(async()=>{await disconnectDatabase();process.stdout.write(`Stopped after ${signal}\n`);process.exit(0)})};process.on('SIGINT',()=>void shutdown('SIGINT'));process.on('SIGTERM',()=>void shutdown('SIGTERM'));
+import 'dotenv/config';
+import { parseEnvironment } from '@rental/config';
+import { createApp } from './app.js';
+import { DevelopmentAuthenticationProvider } from './auth/development.js';
+import { createFirebaseAuthenticationProvider } from './auth/firebaseAdmin.js';
+import { MongooseAuthRepository } from './auth/mongooseRepository.js';
+import { connectDatabase, disconnectDatabase } from './db/mongoose.js';
+
+const env = parseEnvironment(process.env);
+const auth =
+  env.AUTH_PROVIDER === 'firebase'
+    ? createFirebaseAuthenticationProvider(env)
+    : new DevelopmentAuthenticationProvider(env.APP_ENV, env.DEV_AUTH_ENABLED);
+const app = createApp(env, auth, new MongooseAuthRepository());
+await connectDatabase(env.MONGODB_URI);
+const server = app.listen(env.API_PORT, () => process.stdout.write(`API listening on ${env.API_PORT}\n`));
+let stopping = false;
+const shutdown = async (signal: string) => {
+  if (stopping) return;
+  stopping = true;
+  server.close(async () => {
+    await disconnectDatabase();
+    process.stdout.write(`Stopped after ${signal}\n`);
+    process.exit(0);
+  });
+};
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));

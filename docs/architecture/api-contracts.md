@@ -46,11 +46,13 @@ Public release trust model:
 
 | Method | Path | Auth | Request | Response |
 | --- | --- | --- | --- | --- |
+| POST | `/auth/otp/start` | Public limited | `{ phoneNumber, device }` | `{ requestId, resendAvailableAt, fictionalTestNumber }` |
 | POST | `/session` | Required token | `{ language?, device, activeRole? }` | `{ user, permissions, requiredConsents, remoteConfig }` |
 | GET | `/me` | User | none | `{ user, profiles, preferences, consents }` |
 | PATCH | `/me` | User | profile/preference patch | `{ user }` |
 | GET | `/me/preferences` | User | none | `{ preferences }` |
 | PATCH | `/me/preferences` | User | notification/language/privacy prefs | `{ preferences }` |
+| POST | `/me/role` | User | `{ activeRole }` where role is `seeker`, `owner`, or `pg_manager` | `{ user }` |
 | POST | `/me/age-declaration` | User | `{ confirmed18: true, consentVersion }` | `{ user }` |
 | POST | `/me/export` | User | idempotent request | `{ dataRequest }` |
 | DELETE | `/me` | User | `{ reason?, confirmationCode? }` | `{ dataRequest }` |
@@ -58,6 +60,10 @@ Public release trust model:
 | GET | `/health` | Public | none | `{ status, version }` |
 | GET | `/config/public` | Public | none | `{ appVersionPolicy, enabledCities, legalVersions }` |
 | GET | `/config/brand` | Public | none | `{ appName, supportUrl, privacyUrl, termsUrl, deletionUrl }` |
+
+`/auth/otp/start` performs application-side abuse checks before the mobile client invokes Firebase phone authentication. The API stores hashed phone, device, and IP counters only; raw phone numbers are transient request inputs. Local/development environments may mark configured Firebase fictional test numbers in the response so developers can use Firebase console test numbers without real SMS billing.
+
+Self-service role switching is limited to seeker, owner, and PG manager. Moderator and administrator roles are operational roles and are never granted through mobile onboarding.
 
 ## 3. Locations
 

@@ -1,3 +1,39 @@
-import express from 'express';import cors from 'cors';import helmet from 'helmet';import {rateLimit} from 'express-rate-limit';import pinoHttp from 'pino-http';import type {Environment} from '@rental/config';import type {AuthenticationProvider} from './auth/provider.js';import {correlationId} from './middleware/correlation.js';import {errorHandler,notFound} from './middleware/errors.js';import {createLogger} from './logger.js';import {authenticate,requirePermission} from './middleware/auth.js';
-export const createApp=(env:Environment,auth:AuthenticationProvider)=>{const app=express();app.disable('x-powered-by');app.use(correlationId,pinoHttp({logger:createLogger(env.LOG_LEVEL)}),helmet(),cors({origin:env.CORS_ORIGINS,credentials:true}),express.json({limit:'100kb'}),express.urlencoded({extended:false,limit:'20kb'}),rateLimit({windowMs:env.RATE_LIMIT_WINDOW_MS,limit:env.RATE_LIMIT_MAX,standardHeaders:'draft-8',legacyHeaders:false}));
-const router=express.Router();router.get('/health',(_req,res)=>res.json({ok:true,data:{status:'ok',version:'0.1.0'}}));router.get('/auth-check',authenticate(auth),requirePermission('profile:read'),(req,res)=>res.json({ok:true,data:{userId:req.user?.id},meta:{correlationId:req.correlationId}}));app.use('/api/v1',router);app.use(notFound,errorHandler);return app};
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import pinoHttp from 'pino-http';
+import type { Environment } from '@rental/config';
+import type { AuthenticationProvider } from './auth/provider.js';
+import { correlationId } from './middleware/correlation.js';
+import { errorHandler, notFound } from './middleware/errors.js';
+import { createLogger } from './logger.js';
+import { authenticate, requirePermission } from './middleware/auth.js';
+import type { AuthRepository } from './auth/repository.js';
+import { InMemoryAuthRepository } from './auth/memoryRepository.js';
+import { SessionService } from './auth/sessionService.js';
+import { createAuthRouter } from './auth/routes.js';
+
+export const createApp = (env: Environment, auth: AuthenticationProvider, repository: AuthRepository = new InMemoryAuthRepository()) => {
+  const app = express();
+  const sessions = new SessionService(repository, env);
+  app.disable('x-powered-by');
+  app.use(
+    correlationId,
+    pinoHttp({ logger: createLogger(env.LOG_LEVEL) }),
+    helmet(),
+    cors({ origin: env.CORS_ORIGINS, credentials: true }),
+    express.json({ limit: '100kb' }),
+    express.urlencoded({ extended: false, limit: '20kb' }),
+    rateLimit({ windowMs: env.RATE_LIMIT_WINDOW_MS, limit: env.RATE_LIMIT_MAX, standardHeaders: 'draft-8', legacyHeaders: false })
+  );
+  const router = express.Router();
+  router.get('/health', (_req, res) => res.json({ ok: true, data: { status: 'ok', version: '0.1.0' } }));
+  router.get('/auth-check', authenticate(auth, sessions), requirePermission('profile:read'), (req, res) =>
+    res.json({ ok: true, data: { userId: req.user?.id }, meta: { correlationId: req.correlationId } })
+  );
+  router.use(createAuthRouter(auth, sessions));
+  app.use('/api/v1', router);
+  app.use(notFound, errorHandler);
+  return app;
+};

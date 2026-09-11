@@ -6,5 +6,7 @@ coverage/
 .env
 .env.*
 !.env.example
+apps/mobile/google-services.json
+apps/mobile/GoogleService-Info.plist
 *.log
 .DS_Store
