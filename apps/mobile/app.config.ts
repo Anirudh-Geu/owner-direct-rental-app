@@ -25,6 +25,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
   return {
     ...config,
     name: required('EXPO_PUBLIC_APP_NAME'),
+    owner: 'anirudh-geu',
     slug: required('EXPO_PUBLIC_APP_SLUG'),
     scheme: required('EXPO_PUBLIC_APP_SCHEME'),
     version: '0.1.0',
@@ -45,6 +46,13 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     android: {
       package: required('ANDROID_PACKAGE_IDENTIFIER'),
       ...(androidGoogleServicesFile ? { googleServicesFile: androidGoogleServicesFile } : {})
+    },
+    extra: {
+      ...config.extra,
+      eas: {
+        ...config.extra?.eas,
+        projectId: 'a961af53-ce7a-4451-b136-d0cdab1ea10f'
+      }
     },
     web: { bundler: 'metro' }
   };
