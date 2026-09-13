@@ -178,9 +178,10 @@ export class SessionService {
   }
 
   requiredConsents(user: StoredUser) {
+    const consentVersions = user.consentVersions ?? {};
     const required = [];
-    if (user.consentVersions.terms !== this.env.LEGAL_TERMS_VERSION) required.push({ consentType: 'terms' as const, version: this.env.LEGAL_TERMS_VERSION });
-    if (user.consentVersions.privacy !== this.env.LEGAL_PRIVACY_VERSION) required.push({ consentType: 'privacy' as const, version: this.env.LEGAL_PRIVACY_VERSION });
+    if (consentVersions.terms !== this.env.LEGAL_TERMS_VERSION) required.push({ consentType: 'terms' as const, version: this.env.LEGAL_TERMS_VERSION });
+    if (consentVersions.privacy !== this.env.LEGAL_PRIVACY_VERSION) required.push({ consentType: 'privacy' as const, version: this.env.LEGAL_PRIVACY_VERSION });
     return required;
   }
 

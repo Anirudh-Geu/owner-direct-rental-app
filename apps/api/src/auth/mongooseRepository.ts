@@ -1,4 +1,4 @@
-import { Schema, Types, model, models, type Model } from 'mongoose';
+import mongoose, { Schema, Types, model, type Model } from 'mongoose';
 import { opaqueId } from './hash.js';
 import type { AuthRepository, ConsentRecord, DataRequest, OtpAttemptInput, OtpAttemptResult, StoredUser } from './repository.js';
 
@@ -18,7 +18,7 @@ interface UserDocument {
   seekerProfile?: StoredUser['seekerProfile'];
   ownerProfile?: StoredUser['ownerProfile'];
   preferences: StoredUser['preferences'];
-  consentVersions: StoredUser['consentVersions'];
+  consentVersions?: StoredUser['consentVersions'];
   deletedAt?: Date;
 }
 
@@ -117,14 +117,15 @@ const otpLockSchema = new Schema<OtpLockDocument>({
   expiresAt: { type: Date, required: true, expires: 0 }
 });
 
-const UserModel: Model<UserDocument> = (models.User as Model<UserDocument> | undefined) ?? model<UserDocument>('User', userSchema);
+const UserModel: Model<UserDocument> = (mongoose.models.User as Model<UserDocument> | undefined) ?? model<UserDocument>('User', userSchema);
 const ConsentModel: Model<ConsentDocument> =
-  (models.ConsentRecord as Model<ConsentDocument> | undefined) ?? model<ConsentDocument>('ConsentRecord', consentSchema);
+  (mongoose.models.ConsentRecord as Model<ConsentDocument> | undefined) ?? model<ConsentDocument>('ConsentRecord', consentSchema);
 const DataRequestModel: Model<DataRequestDocument> =
-  (models.DataRequest as Model<DataRequestDocument> | undefined) ?? model<DataRequestDocument>('DataRequest', dataRequestSchema);
+  (mongoose.models.DataRequest as Model<DataRequestDocument> | undefined) ?? model<DataRequestDocument>('DataRequest', dataRequestSchema);
 const OtpAttemptModel: Model<OtpAttemptDocument> =
-  (models.OtpAttempt as Model<OtpAttemptDocument> | undefined) ?? model<OtpAttemptDocument>('OtpAttempt', otpAttemptSchema);
-const OtpLockModel: Model<OtpLockDocument> = (models.OtpLock as Model<OtpLockDocument> | undefined) ?? model<OtpLockDocument>('OtpLock', otpLockSchema);
+  (mongoose.models.OtpAttempt as Model<OtpAttemptDocument> | undefined) ?? model<OtpAttemptDocument>('OtpAttempt', otpAttemptSchema);
+const OtpLockModel: Model<OtpLockDocument> =
+  (mongoose.models.OtpLock as Model<OtpLockDocument> | undefined) ?? model<OtpLockDocument>('OtpLock', otpLockSchema);
 
 export class MongooseAuthRepository implements AuthRepository {
   async findUserByProviderUid(providerUid: string) {
@@ -228,7 +229,7 @@ const toStoredUser = (user: UserDocument): StoredUser => ({
   ...(user.seekerProfile ? { seekerProfile: user.seekerProfile } : {}),
   ...(user.ownerProfile ? { ownerProfile: user.ownerProfile } : {}),
   preferences: user.preferences,
-  consentVersions: user.consentVersions,
+  consentVersions: user.consentVersions ?? {},
   ...(user.deletedAt ? { deletedAt: user.deletedAt } : {})
 });
 

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from './app.js';
 import { DevelopmentAuthenticationProvider } from './auth/development.js';
 import { InMemoryAuthRepository } from './auth/memoryRepository.js';
+import type { AuthRepository, StoredUser } from './auth/repository.js';
 
 const env = parseEnvironment({
   APP_ENV: 'test',
@@ -22,6 +23,34 @@ const env = parseEnvironment({
   FIREBASE_FICTIONAL_TEST_NUMBERS: '+15555550100'
 });
 const app = createApp(env, new DevelopmentAuthenticationProvider('test', true), new InMemoryAuthRepository());
+
+class LegacyConsentRepository extends InMemoryAuthRepository {
+  private user: StoredUser = {
+    id: 'legacy-user-id',
+    providerUid: 'legacy-user',
+    phoneVerifiedAt: new Date('2026-09-13T00:00:00.000Z'),
+    roles: ['seeker'],
+    activeRole: 'seeker',
+    language: 'en',
+    status: 'active',
+    memberSince: new Date('2026-09-13T00:00:00.000Z'),
+    preferences: { marketingConsent: false, analyticsOptIn: false }
+  } as StoredUser;
+
+  async findUserByProviderUid(providerUid: string) {
+    return providerUid === this.user.providerUid ? this.user : null;
+  }
+
+  async findUserById(userId: string) {
+    return userId === this.user.id ? this.user : null;
+  }
+
+  async updateUser(userId: string, patch: Parameters<AuthRepository['updateUser']>[1]) {
+    if (userId !== this.user.id) throw new Error('User not found');
+    this.user = { ...this.user, ...patch };
+    return this.user;
+  }
+}
 
 describe('API foundation', () => {
   it('returns health envelope', async () => {
@@ -89,6 +118,20 @@ describe('Phase 2 auth and onboarding', () => {
       .send({ consentType: 'privacy', version: 'privacy-v1', granted: true, language: 'hi', source: 'mobile_onboarding' });
     expect(consent.status).toBe(200);
     expect(consent.body.data.consentRecord.consentType).toBe('privacy');
+  });
+
+  it('returns required consents for existing users missing consentVersions', async () => {
+    const legacyApp = createApp(env, new DevelopmentAuthenticationProvider('test', true), new LegacyConsentRepository());
+    const session = await request(legacyApp)
+      .post('/api/v1/session')
+      .set('Authorization', 'Bearer dev:legacy-user:seeker:+15555550105')
+      .send({ device: { deviceId: 'legacy-device', platform: 'android' } });
+
+    expect(session.status).toBe(200);
+    expect(session.body.data.requiredConsents).toEqual([
+      { consentType: 'terms', version: env.LEGAL_TERMS_VERSION },
+      { consentType: 'privacy', version: env.LEGAL_PRIVACY_VERSION }
+    ]);
   });
 
   it('rejects roles that are not self-selectable', async () => {
