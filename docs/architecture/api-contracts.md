@@ -42,24 +42,30 @@ Public release trust model:
 - Public listing copy must use `self-declared_owner` or `self-declared_pg_manager`, `phone_verified`, `zero_brokerage_claimed`, and `availability_last_confirmed_at`. It must not use "Verified owner", "Ownership verified", "Property-control verified", or similar wording.
 - Listing publication uses `draft -> automated_check -> live`, with manual-review branches for suspicious or high-risk listings.
 
+Phase 3A implementation note:
+
+- Phase 3A is private engineering foundation only. It supports private listing draft create/read/list/autosave and required-field matrix reads. It does not expose media upload, automated checks, publication, public search, map search, public listing detail, or moderation decisions.
+- Listing draft create/autosave derives `ownerId`, `publisherRole`, `status`, declaration state, trust fields, and price calculations server-side. Clients cannot set those fields through mass assignment.
+- Phase 3A accepts only private `draft` persistence. Autosave persistence is conditional on listing ID, owner ID, `draft` status, and the expected `version` in one atomic repository update. Requests that attempt to move a draft to `live`, review, or any non-draft state return `STATE_CONFLICT`; stale versions return `VERSION_CONFLICT`.
+
 ## 2. Public and Session APIs
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| POST | `/auth/otp/start` | Public limited | `{ phoneNumber, device }` | `{ requestId, resendAvailableAt, fictionalTestNumber }` |
-| POST | `/session` | Required token | `{ language?, device, activeRole? }` | `{ user, permissions, requiredConsents, remoteConfig }` |
-| GET | `/me` | User | none | `{ user, profiles, preferences, consents }` |
-| PATCH | `/me` | User | profile/preference patch | `{ user }` |
-| GET | `/me/preferences` | User | none | `{ preferences }` |
-| PATCH | `/me/preferences` | User | notification/language/privacy prefs | `{ preferences }` |
-| POST | `/me/role` | User | `{ activeRole }` where role is `seeker`, `owner`, or `pg_manager` | `{ user }` |
-| POST | `/me/age-declaration` | User | `{ confirmed18: true, consentVersion }` | `{ user }` |
-| POST | `/me/export` | User | idempotent request | `{ dataRequest }` |
-| DELETE | `/me` | User | `{ reason?, confirmationCode? }` | `{ dataRequest }` |
-| POST | `/public/deletion-requests` | Public | `{ phoneOrEmail, appName, reason? }` | `{ requestId, nextStep }` |
-| GET | `/health` | Public | none | `{ status, version }` |
-| GET | `/config/public` | Public | none | `{ appVersionPolicy, enabledCities, legalVersions }` |
-| GET | `/config/brand` | Public | none | `{ appName, supportUrl, privacyUrl, termsUrl, deletionUrl }` |
+| Method | Path                        | Auth           | Request                                                           | Response                                                     |
+| ------ | --------------------------- | -------------- | ----------------------------------------------------------------- | ------------------------------------------------------------ |
+| POST   | `/auth/otp/start`           | Public limited | `{ phoneNumber, device }`                                         | `{ requestId, resendAvailableAt, fictionalTestNumber }`      |
+| POST   | `/session`                  | Required token | `{ language?, device, activeRole? }`                              | `{ user, permissions, requiredConsents, remoteConfig }`      |
+| GET    | `/me`                       | User           | none                                                              | `{ user, profiles, preferences, consents }`                  |
+| PATCH  | `/me`                       | User           | profile/preference patch                                          | `{ user }`                                                   |
+| GET    | `/me/preferences`           | User           | none                                                              | `{ preferences }`                                            |
+| PATCH  | `/me/preferences`           | User           | notification/language/privacy prefs                               | `{ preferences }`                                            |
+| POST   | `/me/role`                  | User           | `{ activeRole }` where role is `seeker`, `owner`, or `pg_manager` | `{ user }`                                                   |
+| POST   | `/me/age-declaration`       | User           | `{ confirmed18: true, consentVersion }`                           | `{ user }`                                                   |
+| POST   | `/me/export`                | User           | idempotent request                                                | `{ dataRequest }`                                            |
+| DELETE | `/me`                       | User           | `{ reason?, confirmationCode? }`                                  | `{ dataRequest }`                                            |
+| POST   | `/public/deletion-requests` | Public         | `{ phoneOrEmail, appName, reason? }`                              | `{ requestId, nextStep }`                                    |
+| GET    | `/health`                   | Public         | none                                                              | `{ status, version }`                                        |
+| GET    | `/config/public`            | Public         | none                                                              | `{ appVersionPolicy, enabledCities, legalVersions }`         |
+| GET    | `/config/brand`             | Public         | none                                                              | `{ appName, supportUrl, privacyUrl, termsUrl, deletionUrl }` |
 
 `/auth/otp/start` performs application-side abuse checks before the mobile client invokes Firebase phone authentication. The API stores hashed phone, device, and IP counters only; raw phone numbers are transient request inputs. Local/development environments may mark configured Firebase fictional test numbers in the response so developers can use Firebase console test numbers without real SMS billing.
 
@@ -67,52 +73,76 @@ Self-service role switching is limited to seeker, owner, and PG manager. Moderat
 
 ## 3. Locations
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| GET | `/locations/autocomplete?q=&types=&citySlug=&limit=` | Public | query params | `{ results: LocationSuggestion[] }` |
-| GET | `/cities/:slug` | Public | none | `{ city, activeMarket, serviceAreas, filterDefaults }` |
-| GET | `/landmarks?citySlug=&q=` | Public | query params | `{ landmarks }` |
-| GET | `/service-areas?citySlug=` | Public | query params | `{ serviceAreas }` |
-| GET | `/required-fields?category=` | User | query params | `{ category, version, steps }` |
+| Method | Path                                                 | Auth   | Request      | Response                                               |
+| ------ | ---------------------------------------------------- | ------ | ------------ | ------------------------------------------------------ |
+| GET    | `/locations/autocomplete?q=&types=&citySlug=&limit=` | Public | query params | `{ results: LocationSuggestion[] }`                    |
+| GET    | `/cities/:slug`                                      | Public | none         | `{ city, activeMarket, serviceAreas, filterDefaults }` |
+| GET    | `/landmarks?citySlug=&q=`                            | Public | query params | `{ landmarks }`                                        |
+| GET    | `/service-areas?citySlug=`                           | Public | query params | `{ serviceAreas }`                                     |
+| GET    | `/required-fields?category=`                         | User   | query params | Future full wizard contract                            |
 
 ## 4. Discovery
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| GET | `/search` | Public | filters/sort/cursor | `{ results: PropertyCardDto[], countEstimate, appliedFilters, nextCursor }` |
-| GET | `/properties/:id` | Public | none | `{ property: PublicPropertyDto }` |
-| GET | `/properties/:id/similar` | Public | cursor params | `{ results: PropertyCardDto[], nextCursor }` |
-| POST | `/favorites/:propertyId` | Seeker | none | `{ favorite }` |
-| DELETE | `/favorites/:propertyId` | Seeker | none | `{ removed: true }` |
-| GET | `/favorites` | Seeker | cursor params | `{ results, nextCursor }` |
-| GET | `/saved-searches` | Seeker | none | `{ savedSearches }` |
-| POST | `/saved-searches` | Seeker | `{ query, filters, alertCadence }` | `{ savedSearch }` |
-| PATCH | `/saved-searches/:id` | Seeker | patch | `{ savedSearch }` |
-| DELETE | `/saved-searches/:id` | Seeker | none | `{ removed: true }` |
+| Method | Path                      | Auth   | Request                            | Response                                                                    |
+| ------ | ------------------------- | ------ | ---------------------------------- | --------------------------------------------------------------------------- |
+| GET    | `/search`                 | Public | filters/sort/cursor                | `{ results: PropertyCardDto[], countEstimate, appliedFilters, nextCursor }` |
+| GET    | `/properties/:id`         | Public | none                               | `{ property: PublicPropertyDto }`                                           |
+| GET    | `/properties/:id/similar` | Public | cursor params                      | `{ results: PropertyCardDto[], nextCursor }`                                |
+| POST   | `/favorites/:propertyId`  | Seeker | none                               | `{ favorite }`                                                              |
+| DELETE | `/favorites/:propertyId`  | Seeker | none                               | `{ removed: true }`                                                         |
+| GET    | `/favorites`              | Seeker | cursor params                      | `{ results, nextCursor }`                                                   |
+| GET    | `/saved-searches`         | Seeker | none                               | `{ savedSearches }`                                                         |
+| POST   | `/saved-searches`         | Seeker | `{ query, filters, alertCadence }` | `{ savedSearch }`                                                           |
+| PATCH  | `/saved-searches/:id`     | Seeker | patch                              | `{ savedSearch }`                                                           |
+| DELETE | `/saved-searches/:id`     | Seeker | none                               | `{ removed: true }`                                                         |
 
 ## 5. Owner Listings, Units, and Media
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| POST | `/properties` | Owner/PG manager | initial listing draft | `{ property: OwnerPropertyDto }` |
-| GET | `/owner/properties` | Owner/PG manager | status/cursor | `{ results, nextCursor }` |
-| GET | `/properties/:id/owner` | Owner/PG manager | none | `{ property: OwnerPropertyDto }` |
-| PATCH | `/properties/:id` | Owner/PG manager | draft/edit patch plus `version` | `{ property, reviewRequired }` |
-| DELETE | `/properties/:id` | Owner/admin | confirmation | `{ removed: true }` |
-| POST | `/properties/:id/submit` | Owner/PG manager | `{ publisherRole, declarationAccepted: true, declarationTextVersion, zeroBrokerageClaimed: true, version }` | `{ property, declaration, automatedCheck }` |
-| GET | `/properties/:id/automated-checks/latest` | Owner/PG manager/admin | none | `{ automatedCheck }` |
-| POST | `/admin/properties/:id/automated-checks/retry` | Moderator/admin | `{ reason }` | `{ automatedCheck, property }` |
-| POST | `/properties/:id/pause` | Owner/PG manager | reason | `{ property }` |
-| POST | `/properties/:id/renew` | Owner/PG manager | availability confirmation | `{ property }` |
-| POST | `/properties/:id/mark-rented` | Owner/PG manager | outcome and date | `{ property }` |
-| POST | `/properties/:id/republish` | Owner/PG manager | version | `{ property }` |
-| POST | `/properties/:id/units` | Owner/PG manager | unit payload | `{ unit }` |
-| PATCH | `/properties/:id/units/:unitId` | Owner/PG manager | unit patch plus version | `{ unit }` |
-| DELETE | `/properties/:id/units/:unitId` | Owner/PG manager | none | `{ removed: true }` |
-| POST | `/media/sign` | User | `{ purpose, fileName, mimeType, sizeBytes, propertyId? }` | `{ uploadUrl, fields, mediaId, expiresAt }` |
-| POST | `/media/:id/complete` | User | provider completion metadata | `{ media }` |
-| DELETE | `/media/:id` | Owner/admin | reason | `{ removed: true }` |
-| POST | `/media/:id/report` | User | report category/details | `{ report }` |
+### 5.1 Phase 3A Private Draft API
+
+Implemented under `/api/v1` for authenticated users whose active role is `owner` or `pg_manager`.
+
+| Method | Path                              | Auth                                  | Request                                                                                 | Response                          |
+| ------ | --------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------- | --------------------------------- |
+| POST   | `/listings`                       | Owner/PG manager, age declared        | private draft payload with required `category`; optional `Idempotency-Key`              | `{ listing: OwnerListingDto }`    |
+| GET    | `/listings/mine`                  | Owner/PG manager                      | none                                                                                    | `{ results: OwnerListingDto[] }`  |
+| GET    | `/listings/:id`                   | Owning owner/PG manager               | none                                                                                    | `{ listing: OwnerListingDto }`    |
+| PATCH  | `/listings/:id`                   | Owning owner/PG manager, age declared | autosave patch plus required `version`; optional `targetStatus` may only remain `draft` | `{ listing: OwnerListingDto }`    |
+| GET    | `/listing-requirements/:category` | Owner/PG manager                      | category path param                                                                     | `{ matrix: RequiredFieldMatrix }` |
+
+Phase 3A categories are `pg_hostel_bed`, `shared_room`, `independent_room`, `studio_1rk`, `flat`, and `independent_house`.
+
+`OwnerListingDto` includes owner/internal draft data, `version`, timestamps, current `draft` status, derived `publisherRole`, and `missingRequiredFields: { key, labelKey }[]`. Missing required fields are informational for draft autosave and become authoritative submission blockers in a later publication endpoint.
+
+`PublicListingDto`, `OwnerListingDto`, and `AdminListingDto` are separate DTO boundaries. Public DTO shaping excludes private/exact address fields and is not exposed through a public endpoint in Phase 3A. Phase 3A does not expose a runtime public mapper and must not manufacture `phoneVerified` trust state. Admin DTOs may omit automated-check summary while no check has run; they must not invent `riskScore: 0` or empty flags as a fake result.
+
+The active Phase 3A required-field matrix is `phase3a-v1`. It includes backend-enforced rules for all approved categories and deliberately excludes ownership, identity, Aadhaar, registry, electricity bill, tax receipt, lease, authorization, and property-control document fields.
+
+### 5.2 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A:
+
+| Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
+| ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| POST   | `/properties`                                  | Owner/PG manager       | initial listing draft                                                                                       | `{ property: OwnerPropertyDto }`            |
+| GET    | `/owner/properties`                            | Owner/PG manager       | status/cursor                                                                                               | `{ results, nextCursor }`                   |
+| GET    | `/properties/:id/owner`                        | Owner/PG manager       | none                                                                                                        | `{ property: OwnerPropertyDto }`            |
+| PATCH  | `/properties/:id`                              | Owner/PG manager       | draft/edit patch plus `version`                                                                             | `{ property, reviewRequired }`              |
+| DELETE | `/properties/:id`                              | Owner/admin            | confirmation                                                                                                | `{ removed: true }`                         |
+| POST   | `/properties/:id/submit`                       | Owner/PG manager       | `{ publisherRole, declarationAccepted: true, declarationTextVersion, zeroBrokerageClaimed: true, version }` | `{ property, declaration, automatedCheck }` |
+| GET    | `/properties/:id/automated-checks/latest`      | Owner/PG manager/admin | none                                                                                                        | `{ automatedCheck }`                        |
+| POST   | `/admin/properties/:id/automated-checks/retry` | Moderator/admin        | `{ reason }`                                                                                                | `{ automatedCheck, property }`              |
+| POST   | `/properties/:id/pause`                        | Owner/PG manager       | reason                                                                                                      | `{ property }`                              |
+| POST   | `/properties/:id/renew`                        | Owner/PG manager       | availability confirmation                                                                                   | `{ property }`                              |
+| POST   | `/properties/:id/mark-rented`                  | Owner/PG manager       | outcome and date                                                                                            | `{ property }`                              |
+| POST   | `/properties/:id/republish`                    | Owner/PG manager       | version                                                                                                     | `{ property }`                              |
+| POST   | `/properties/:id/units`                        | Owner/PG manager       | unit payload                                                                                                | `{ unit }`                                  |
+| PATCH  | `/properties/:id/units/:unitId`                | Owner/PG manager       | unit patch plus version                                                                                     | `{ unit }`                                  |
+| DELETE | `/properties/:id/units/:unitId`                | Owner/PG manager       | none                                                                                                        | `{ removed: true }`                         |
+| POST   | `/media/sign`                                  | User                   | `{ purpose, fileName, mimeType, sizeBytes, propertyId? }`                                                   | `{ uploadUrl, fields, mediaId, expiresAt }` |
+| POST   | `/media/:id/complete`                          | User                   | provider completion metadata                                                                                | `{ media }`                                 |
+| DELETE | `/media/:id`                                   | Owner/admin            | reason                                                                                                      | `{ removed: true }`                         |
+| POST   | `/media/:id/report`                            | User                   | report category/details                                                                                     | `{ report }`                                |
 
 Public listing media contracts shall reject video upload in the first public release. The schema and media provider may remain video-ready for future releases, but no public mobile screen or endpoint flow should expose listing video.
 
@@ -120,26 +150,26 @@ Public listing media contracts shall reject video upload in the first public rel
 
 ## 6. Contact, Chat, Blocks, and Visits
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| POST | `/contact-requests` | Seeker | `{ propertyId, message?, requestPhoneReveal? }` | `{ contactRequest, conversation? }` |
-| PATCH | `/contact-requests/:id/accept` | Owner/PG manager | optional shared fields | `{ contactRequest, conversation }` |
-| PATCH | `/contact-requests/:id/decline` | Owner/PG manager | reason | `{ contactRequest }` |
-| GET | `/conversations` | User | cursor/state | `{ results, nextCursor }` |
-| POST | `/conversations` | Seeker | `{ propertyId, initialMessage? }` | `{ conversation }` |
-| GET | `/conversations/:id` | Participant/admin | none | `{ conversation }` |
-| GET | `/conversations/:id/messages` | Participant/admin | cursor | `{ messages, nextCursor }` |
-| POST | `/conversations/:id/messages` | Participant | `{ type, text?, mediaId?, quickQuestionKey? }` | `{ message }` |
-| PATCH | `/conversations/:id/read` | Participant | `{ lastReadMessageId }` | `{ conversation }` |
-| POST | `/conversations/:id/end` | Participant | reason | `{ conversation }` |
-| POST | `/blocks` | User | `{ blockedUserId, reason? }` | `{ block }` |
-| DELETE | `/blocks/:blockedUserId` | User | none | `{ removed: true }` |
-| POST | `/visits` | Seeker | `{ propertyId, dateWindows, visitorCount, note? }` | `{ visit }` |
-| PATCH | `/visits/:id/accept` | Owner/PG manager | `{ finalTime }` | `{ visit }` |
-| PATCH | `/visits/:id/propose` | Owner/PG manager | `{ proposedWindows, note? }` | `{ visit }` |
-| PATCH | `/visits/:id/cancel` | Participant | `{ reason }` | `{ visit }` |
-| PATCH | `/visits/:id/complete` | Participant/admin | `{ completedAt }` | `{ visit }` |
-| POST | `/visits/:id/outcome` | Participant | `{ outcome, note? }` | `{ visit }` |
+| Method | Path                            | Auth              | Request                                            | Response                            |
+| ------ | ------------------------------- | ----------------- | -------------------------------------------------- | ----------------------------------- |
+| POST   | `/contact-requests`             | Seeker            | `{ propertyId, message?, requestPhoneReveal? }`    | `{ contactRequest, conversation? }` |
+| PATCH  | `/contact-requests/:id/accept`  | Owner/PG manager  | optional shared fields                             | `{ contactRequest, conversation }`  |
+| PATCH  | `/contact-requests/:id/decline` | Owner/PG manager  | reason                                             | `{ contactRequest }`                |
+| GET    | `/conversations`                | User              | cursor/state                                       | `{ results, nextCursor }`           |
+| POST   | `/conversations`                | Seeker            | `{ propertyId, initialMessage? }`                  | `{ conversation }`                  |
+| GET    | `/conversations/:id`            | Participant/admin | none                                               | `{ conversation }`                  |
+| GET    | `/conversations/:id/messages`   | Participant/admin | cursor                                             | `{ messages, nextCursor }`          |
+| POST   | `/conversations/:id/messages`   | Participant       | `{ type, text?, mediaId?, quickQuestionKey? }`     | `{ message }`                       |
+| PATCH  | `/conversations/:id/read`       | Participant       | `{ lastReadMessageId }`                            | `{ conversation }`                  |
+| POST   | `/conversations/:id/end`        | Participant       | reason                                             | `{ conversation }`                  |
+| POST   | `/blocks`                       | User              | `{ blockedUserId, reason? }`                       | `{ block }`                         |
+| DELETE | `/blocks/:blockedUserId`        | User              | none                                               | `{ removed: true }`                 |
+| POST   | `/visits`                       | Seeker            | `{ propertyId, dateWindows, visitorCount, note? }` | `{ visit }`                         |
+| PATCH  | `/visits/:id/accept`            | Owner/PG manager  | `{ finalTime }`                                    | `{ visit }`                         |
+| PATCH  | `/visits/:id/propose`           | Owner/PG manager  | `{ proposedWindows, note? }`                       | `{ visit }`                         |
+| PATCH  | `/visits/:id/cancel`            | Participant       | `{ reason }`                                       | `{ visit }`                         |
+| PATCH  | `/visits/:id/complete`          | Participant/admin | `{ completedAt }`                                  | `{ visit }`                         |
+| POST   | `/visits/:id/outcome`           | Participant       | `{ outcome, note? }`                               | `{ visit }`                         |
 
 Quick question keys are: `publisher_role_confirm`, `brokerage_confirm`, `availability_confirm`, `complete_monthly_cost`, `visit_request`, and `exact_location_request`. Rendered text is localized client-side/server-side from approved translation keys:
 
@@ -154,72 +184,75 @@ The property detail, chat, and visit APIs must include the configured safety war
 
 ## 7. Trust, Reports, Support, Privacy
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| GET | `/properties/:id/trust` | Public | none | `{ trustSignals, safetyWarning }` |
-| POST | `/reports` | User | `{ targetType, targetId, category, details?, mediaIds? }` | `{ report }` |
-| GET | `/reports/:id` | Reporter/admin | none | `{ report }` |
-| POST | `/support/tickets` | User/public limited | category/message/attachments | `{ ticket }` |
-| GET | `/support/tickets` | User/admin | cursor | `{ results, nextCursor }` |
-| GET | `/support/tickets/:id` | Owner/admin/requester | none | `{ ticket }` |
-| POST | `/privacy/consents` | User | consent grant/withdraw | `{ consentRecord }` |
-| GET | `/privacy/data-requests/:id` | User/admin | none | `{ dataRequest }` |
-| POST | `/public/forms/owner-onboarding` | Public | consented owner lead payload | `{ submissionId, status }` |
-| POST | `/public/forms/waitlist` | Public | consented city/locality interest payload | `{ submissionId, status }` |
+| Method | Path                             | Auth                  | Request                                                   | Response                          |
+| ------ | -------------------------------- | --------------------- | --------------------------------------------------------- | --------------------------------- |
+| GET    | `/properties/:id/trust`          | Public                | none                                                      | `{ trustSignals, safetyWarning }` |
+| POST   | `/reports`                       | User                  | `{ targetType, targetId, category, details?, mediaIds? }` | `{ report }`                      |
+| GET    | `/reports/:id`                   | Reporter/admin        | none                                                      | `{ report }`                      |
+| POST   | `/support/tickets`               | User/public limited   | category/message/attachments                              | `{ ticket }`                      |
+| GET    | `/support/tickets`               | User/admin            | cursor                                                    | `{ results, nextCursor }`         |
+| GET    | `/support/tickets/:id`           | Owner/admin/requester | none                                                      | `{ ticket }`                      |
+| POST   | `/privacy/consents`              | User                  | consent grant/withdraw                                    | `{ consentRecord }`               |
+| GET    | `/privacy/data-requests/:id`     | User/admin            | none                                                      | `{ dataRequest }`                 |
+| POST   | `/public/forms/owner-onboarding` | Public                | consented owner lead payload                              | `{ submissionId, status }`        |
+| POST   | `/public/forms/waitlist`         | Public                | consented city/locality interest payload                  | `{ submissionId, status }`        |
 
 Report categories are: `broker_pretending_owner`, `brokerage_demanded`, `fake_listing`, `duplicate_listing`, `incorrect_price_or_hidden_charges`, `property_unavailable`, `wrong_property_information`, `wrong_or_copied_photographs`, `advance_payment_requested`, `harassment_or_threat`, `unsafe_property_or_visit`, `spam`, and `other`.
 
 ## 8. Admin APIs
 
-| Method | Path | Auth | Request | Response |
-| --- | --- | --- | --- | --- |
-| GET | `/admin/overview` | Admin/moderator | city/date filters | dashboard metrics |
-| GET | `/admin/queues` | Admin/moderator | queue filters | queue items |
-| GET | `/admin/listings/:id` | Admin/moderator | none | admin listing DTO |
-| POST | `/admin/reviews/:id/decision` | Moderator/admin | decision, reason, notes | review decision |
-| GET | `/admin/users` | Admin | filters/cursor | users |
-| GET | `/admin/users/:id` | Admin/moderator limited | none | admin user DTO |
-| PATCH | `/admin/users/:id/status` | Admin | status/reason | user |
-| PATCH | `/admin/users/:id/roles` | Admin | roles/reason | user |
-| GET | `/admin/reports` | Moderator/admin | filters/cursor | reports |
-| PATCH | `/admin/reports/:id` | Moderator/admin | assignment/status/decision | report |
-| GET | `/admin/conversations/:id` | Moderator/admin | report-linked only by default | minimum necessary message context |
-| GET | `/admin/locations` | Admin | filters | locations |
-| POST | `/admin/locations` | Admin | location payload | location |
-| PATCH | `/admin/locations/:id` | Admin | patch | location |
-| GET | `/admin/notifications/templates` | Admin | none | templates |
-| PATCH | `/admin/notifications/templates/:id` | Admin | localized template patch | template |
-| GET | `/admin/public-form-submissions` | Admin/support | filters/cursor | owner onboarding and wait-list submissions |
-| PATCH | `/admin/public-form-submissions/:id` | Admin/support | status/assignment patch | submission |
-| GET | `/admin/support/tickets` | Support/admin | filters/cursor | tickets |
-| PATCH | `/admin/support/tickets/:id` | Support/admin | status/assignment/notes | ticket |
-| GET | `/admin/feature-flags` | Admin | none | flags |
-| PATCH | `/admin/feature-flags/:key` | Admin | flag config | flag |
-| GET | `/admin/audit` | Admin | filters/cursor | audit entries |
-| GET | `/admin/data-requests` | Admin/privacy | filters/cursor | data requests |
-| PATCH | `/admin/data-requests/:id` | Admin/privacy | status/result | data request |
-| GET | `/admin/provider-budgets` | Admin | environment/provider filters | provider budget status |
-| PATCH | `/admin/provider-budgets/:id` | Admin | budget, thresholds, emergency ceiling | provider budget |
-| GET | `/admin/required-field-matrices` | Admin | category/status filters | required-field matrices |
-| PATCH | `/admin/required-field-matrices/:id` | Admin | backend validation matrix | required-field matrix |
+| Method | Path                                 | Auth                    | Request                               | Response                                   |
+| ------ | ------------------------------------ | ----------------------- | ------------------------------------- | ------------------------------------------ |
+| GET    | `/admin/overview`                    | Admin/moderator         | city/date filters                     | dashboard metrics                          |
+| GET    | `/admin/queues`                      | Admin/moderator         | queue filters                         | queue items                                |
+| GET    | `/admin/listings/:id`                | Admin/moderator         | none                                  | admin listing DTO                          |
+| POST   | `/admin/reviews/:id/decision`        | Moderator/admin         | decision, reason, notes               | review decision                            |
+| GET    | `/admin/users`                       | Admin                   | filters/cursor                        | users                                      |
+| GET    | `/admin/users/:id`                   | Admin/moderator limited | none                                  | admin user DTO                             |
+| PATCH  | `/admin/users/:id/status`            | Admin                   | status/reason                         | user                                       |
+| PATCH  | `/admin/users/:id/roles`             | Admin                   | roles/reason                          | user                                       |
+| GET    | `/admin/reports`                     | Moderator/admin         | filters/cursor                        | reports                                    |
+| PATCH  | `/admin/reports/:id`                 | Moderator/admin         | assignment/status/decision            | report                                     |
+| GET    | `/admin/conversations/:id`           | Moderator/admin         | report-linked only by default         | minimum necessary message context          |
+| GET    | `/admin/locations`                   | Admin                   | filters                               | locations                                  |
+| POST   | `/admin/locations`                   | Admin                   | location payload                      | location                                   |
+| PATCH  | `/admin/locations/:id`               | Admin                   | patch                                 | location                                   |
+| GET    | `/admin/notifications/templates`     | Admin                   | none                                  | templates                                  |
+| PATCH  | `/admin/notifications/templates/:id` | Admin                   | localized template patch              | template                                   |
+| GET    | `/admin/public-form-submissions`     | Admin/support           | filters/cursor                        | owner onboarding and wait-list submissions |
+| PATCH  | `/admin/public-form-submissions/:id` | Admin/support           | status/assignment patch               | submission                                 |
+| GET    | `/admin/support/tickets`             | Support/admin           | filters/cursor                        | tickets                                    |
+| PATCH  | `/admin/support/tickets/:id`         | Support/admin           | status/assignment/notes               | ticket                                     |
+| GET    | `/admin/feature-flags`               | Admin                   | none                                  | flags                                      |
+| PATCH  | `/admin/feature-flags/:key`          | Admin                   | flag config                           | flag                                       |
+| GET    | `/admin/audit`                       | Admin                   | filters/cursor                        | audit entries                              |
+| GET    | `/admin/data-requests`               | Admin/privacy           | filters/cursor                        | data requests                              |
+| PATCH  | `/admin/data-requests/:id`           | Admin/privacy           | status/result                         | data request                               |
+| GET    | `/admin/provider-budgets`            | Admin                   | environment/provider filters          | provider budget status                     |
+| PATCH  | `/admin/provider-budgets/:id`        | Admin                   | budget, thresholds, emergency ceiling | provider budget                            |
+| GET    | `/admin/required-field-matrices`     | Admin                   | category/status filters               | required-field matrices                    |
+| PATCH  | `/admin/required-field-matrices/:id` | Admin                   | backend validation matrix             | required-field matrix                      |
 
 Listing decision standardized reasons are: `approved`, `more_information_required`, `self_declaration_missing_or_invalid`, `information_mismatch`, `duplicate_listing`, `broker_or_unauthorized_intermediary`, `incorrect_or_hidden_pricing`, `misleading_description`, `property_unavailable_or_stale`, `prohibited_or_unsafe_content`, `privacy_sensitive_information_exposed`, `inappropriate_or_copied_media`, `suspected_scam_or_advance_payment_fraud`, `location_mismatch`, and `other`. `other` requires moderator notes.
 
 Automated risk signals are: `repeated_broker_reports`, `many_unrelated_properties_or_cities`, `duplicate_address_photos_or_description`, `brokerage_commission_or_service_fee_language`, `phone_numbers_inside_images`, `multiple_suspicious_accounts_same_device`, `advance_payment_demands_in_chat`, and `frequent_listing_deletion_and_reposting`.
 
-Supported listing status transitions:
+Supported listing status transitions for full Phase 3+:
 
 - `draft -> automated_check -> live`
-- `automated_check -> pending_manual_review`
-- `pending_manual_review -> live`
-- `pending_manual_review -> changes_requested`
-- `pending_manual_review -> rejected`
-- `changes_requested -> automated_check`
+- `automated_check -> manual_review`
+- `manual_review -> live`
+- `manual_review -> changes_required`
+- `manual_review -> rejected`
+- `changes_required -> automated_check`
 - `live -> reported`
-- `live -> temporarily_hidden`
+- `live -> hidden`
 - `live -> suspended`
 - `live -> occupied`
 - `live -> expired`
+- `live -> paused`
+
+Phase 3A exposes only private draft create/read/list/autosave. It does not expose these publication or moderation transitions.
 
 ## 9. Real-Time Socket.IO Contracts
 
@@ -230,7 +263,7 @@ Client connects with:
 ```ts
 io(API_URL, {
   auth: { token: providerIdentityToken },
-  transports: ["websocket"]
+  transports: ['websocket'],
 });
 ```
 
@@ -238,30 +271,30 @@ Server validates token, user status, roles, and socket permissions. Suspended/ba
 
 ### 9.2 Client to Server Events
 
-| Event | Payload | Authorization | Ack |
-| --- | --- | --- | --- |
-| `conversation:join` | `{ conversationId }` | Participant or authorized admin | `{ ok, conversationState }` |
-| `conversation:leave` | `{ conversationId }` | Participant | `{ ok }` |
-| `message:send` | `{ conversationId, clientMessageId, type, text?, mediaId?, quickQuestionKey? }` | Participant, not blocked | `{ ok, message | error }` |
-| `message:read` | `{ conversationId, lastReadMessageId }` | Participant | `{ ok, unreadCount }` |
-| `typing:start` | `{ conversationId }` | Participant | `{ ok }` |
-| `typing:stop` | `{ conversationId }` | Participant | `{ ok }` |
-| `lead:subscribe` | `{ ownerId }` | Owner/PG manager for self | `{ ok }` |
+| Event                | Payload                                                                         | Authorization                   | Ack                         |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------------- | --------------------------- |
+| `conversation:join`  | `{ conversationId }`                                                            | Participant or authorized admin | `{ ok, conversationState }` |
+| `conversation:leave` | `{ conversationId }`                                                            | Participant                     | `{ ok }`                    |
+| `message:send`       | `{ conversationId, clientMessageId, type, text?, mediaId?, quickQuestionKey? }` | Participant, not blocked        | `{ ok, message              | error }` |
+| `message:read`       | `{ conversationId, lastReadMessageId }`                                         | Participant                     | `{ ok, unreadCount }`       |
+| `typing:start`       | `{ conversationId }`                                                            | Participant                     | `{ ok }`                    |
+| `typing:stop`        | `{ conversationId }`                                                            | Participant                     | `{ ok }`                    |
+| `lead:subscribe`     | `{ ownerId }`                                                                   | Owner/PG manager for self       | `{ ok }`                    |
 
 ### 9.3 Server to Client Events
 
-| Event | Payload |
-| --- | --- |
-| `message:new` | `{ conversationId, message }` |
-| `message:delivered` | `{ conversationId, messageId, deliveredAt }` |
-| `message:read` | `{ conversationId, userId, lastReadMessageId, readAt }` |
-| `typing:update` | `{ conversationId, userId, typing }` |
-| `conversation:updated` | `{ conversation }` |
-| `contact-request:updated` | `{ contactRequest }` |
-| `visit:updated` | `{ visit }` |
-| `lead:updated` | `{ propertyId, leadSummary }` |
-| `notification:new` | `{ notification }` |
-| `user:restricted` | `{ status, reasonCode }` |
+| Event                     | Payload                                                 |
+| ------------------------- | ------------------------------------------------------- |
+| `message:new`             | `{ conversationId, message }`                           |
+| `message:delivered`       | `{ conversationId, messageId, deliveredAt }`            |
+| `message:read`            | `{ conversationId, userId, lastReadMessageId, readAt }` |
+| `typing:update`           | `{ conversationId, userId, typing }`                    |
+| `conversation:updated`    | `{ conversation }`                                      |
+| `contact-request:updated` | `{ contactRequest }`                                    |
+| `visit:updated`           | `{ visit }`                                             |
+| `lead:updated`            | `{ propertyId, leadSummary }`                           |
+| `notification:new`        | `{ notification }`                                      |
+| `user:restricted`         | `{ status, reasonCode }`                                |
 
 ### 9.4 Real-Time Rules
 

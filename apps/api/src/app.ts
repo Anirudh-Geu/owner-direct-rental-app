@@ -13,8 +13,16 @@ import type { AuthRepository } from './auth/repository.js';
 import { InMemoryAuthRepository } from './auth/memoryRepository.js';
 import { SessionService } from './auth/sessionService.js';
 import { createAuthRouter } from './auth/routes.js';
+import type { ListingRepository } from './listings/repository.js';
+import { InMemoryListingRepository } from './listings/memoryRepository.js';
+import { createListingRouter } from './listings/routes.js';
 
-export const createApp = (env: Environment, auth: AuthenticationProvider, repository: AuthRepository = new InMemoryAuthRepository()) => {
+export const createApp = (
+  env: Environment,
+  auth: AuthenticationProvider,
+  repository: AuthRepository = new InMemoryAuthRepository(),
+  listingRepository: ListingRepository = new InMemoryListingRepository(),
+) => {
   const app = express();
   const sessions = new SessionService(repository, env);
   app.disable('x-powered-by');
@@ -25,14 +33,30 @@ export const createApp = (env: Environment, auth: AuthenticationProvider, reposi
     cors({ origin: env.CORS_ORIGINS, credentials: true }),
     express.json({ limit: '100kb' }),
     express.urlencoded({ extended: false, limit: '20kb' }),
-    rateLimit({ windowMs: env.RATE_LIMIT_WINDOW_MS, limit: env.RATE_LIMIT_MAX, standardHeaders: 'draft-8', legacyHeaders: false })
+    rateLimit({
+      windowMs: env.RATE_LIMIT_WINDOW_MS,
+      limit: env.RATE_LIMIT_MAX,
+      standardHeaders: 'draft-8',
+      legacyHeaders: false,
+    }),
   );
   const router = express.Router();
-  router.get('/health', (_req, res) => res.json({ ok: true, data: { status: 'ok', version: '0.1.0' } }));
-  router.get('/auth-check', authenticate(auth, sessions), requirePermission('profile:read'), (req, res) =>
-    res.json({ ok: true, data: { userId: req.user?.id }, meta: { correlationId: req.correlationId } })
+  router.get('/health', (_req, res) =>
+    res.json({ ok: true, data: { status: 'ok', version: '0.1.0' } }),
+  );
+  router.get(
+    '/auth-check',
+    authenticate(auth, sessions),
+    requirePermission('profile:read'),
+    (req, res) =>
+      res.json({
+        ok: true,
+        data: { userId: req.user?.id },
+        meta: { correlationId: req.correlationId },
+      }),
   );
   router.use(createAuthRouter(auth, sessions));
+  router.use(createListingRouter(auth, sessions, listingRepository));
   app.use('/api/v1', router);
   app.use(notFound, errorHandler);
   return app;

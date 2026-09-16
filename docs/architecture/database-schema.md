@@ -13,17 +13,19 @@ Owner-Direct Rental Marketplace
 - Public search DTOs must be projected from approved public fields only.
 - First-release property posting uses phone-verified self-declaration. There is no mandatory or hidden ownership, identity, property-control, Aadhaar, registry, electricity bill, tax receipt, lease, management, or authorization document upload collection.
 - "OwnerDirect" is only a temporary internal codename. Brand names, package identifiers, domains, emails, support contacts, emergency contacts, moderator identities, and budget thresholds belong in configuration, not hardcoded application constants.
+- Phase 3A implements private listing draft persistence only. It does not implement media upload, automated checks, moderation decisions, publication, public search, map search, contact, visits, or public listing detail.
+- Phase 3A draft autosave must be persisted with one atomic conditional update on listing ID, owner ID, `draft` status, and expected `version`; the version increments only when that conditional update succeeds.
 
 ## 2. Retention Policy Requiring Legal Review
 
-| Data category | Retention |
-| --- | --- |
-| Normal chat messages | Retain for 2 years or until justified deletion |
-| Reports and appeal records | Retain for 3 years |
-| Security and admin audit logs | Retain for 3 years |
-| Deleted-account operational records | Delete or anonymize within 30 days |
-| Backups | Maximum rolling retention of 30 days |
-| Legal disputes or lawful requests | Documented legal hold may override ordinary retention |
+| Data category                       | Retention                                             |
+| ----------------------------------- | ----------------------------------------------------- |
+| Normal chat messages                | Retain for 2 years or until justified deletion        |
+| Reports and appeal records          | Retain for 3 years                                    |
+| Security and admin audit logs       | Retain for 3 years                                    |
+| Deleted-account operational records | Delete or anonymize within 30 days                    |
+| Backups                             | Maximum rolling retention of 30 days                  |
+| Legal disputes or lawful requests   | Documented legal hold may override ordinary retention |
 
 ## 3. Collections
 
@@ -106,12 +108,23 @@ Indexes:
   _id: ObjectId,
   ownerId: ObjectId,
   managerIds: ObjectId[],
-  category: "pg_bed" | "shared_room" | "independent_room" | "studio_1rk" | "flat" | "independent_house",
+  category: "pg_hostel_bed" | "shared_room" | "independent_room" | "studio_1rk" | "flat" | "independent_house",
   publisherRole: "property_owner" | "pg_manager",
   title: string,
   description: string,
-  status: "draft" | "automated_check" | "pending_manual_review" | "changes_requested" | "rejected" | "live" | "reported" | "temporarily_hidden" | "suspended" | "occupied" | "expired" | "deleted",
+  status: "draft" | "automated_check" | "manual_review" | "changes_required" | "live" | "paused" | "occupied" | "expired" | "hidden" | "suspended" | "rejected" | "deleted",
   visibility: "private" | "public_approx_area",
+  draft?: {
+    title?: string,
+    description?: string,
+    location?: object,
+    cost?: object,
+    details?: object,
+    policies?: object,
+    amenities?: string[],
+    units?: object[],
+    zeroBrokerageClaimed?: boolean
+  },
   zeroBrokerageClaimed: boolean,
   declarationId?: ObjectId,
   location: {
@@ -203,6 +216,7 @@ Indexes:
     trustSummary: string[]
   },
   version: number,
+  createIdempotencyKey?: string,
   submittedAt?: Date,
   liveAt?: Date,
   expiresAt?: Date,
@@ -219,9 +233,13 @@ Indexes:
 - `{ status: 1, "location.citySlug": 1, "cost.estimatedBeforeMoveIn": 1 }`
 - `{ status: 1, "freshness.lastConfirmedAt": -1 }`
 - `{ ownerId: 1, status: 1, updatedAt: -1 }`
+- Unique sparse `{ ownerId: 1, createIdempotencyKey: 1 }`
+- `{ _id: 1, ownerId: 1, version: 1 }`
 - `{ "automatedChecks.riskScore": -1, status: 1 }`
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
+
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields.
 
 ### 3.6 `publisherDeclarations`
 
@@ -252,7 +270,7 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
   propertyId: ObjectId,
   triggeredBy: ObjectId | "system",
   trigger: "submit" | "edit" | "renew" | "report" | "scheduled",
-  result: "passed_publish" | "pending_manual_review" | "failed_changes_required" | "failed_rejected",
+  result: "passed_publish" | "manual_review" | "changes_required" | "rejected",
   riskScore: number,
   signals: {
     repeatedBrokerReports?: boolean,
@@ -408,7 +426,7 @@ Indexes: `{ status: 1, severity: -1, createdAt: 1 }`, `{ targetType: 1, targetId
   targetType: "property" | "media" | "report" | "appeal" | "user",
   targetId: ObjectId,
   reviewerId: ObjectId,
-  decision: "approved" | "more_information_required" | "rejected" | "temporarily_hidden" | "suspended" | "restored" | "upheld" | "overturned",
+  decision: "approved" | "changes_required" | "rejected" | "hidden" | "suspended" | "restored" | "upheld" | "overturned",
   standardizedReason: "approved" | "more_information_required" | "self_declaration_missing_or_invalid" | "information_mismatch" | "duplicate_listing" | "broker_or_unauthorized_intermediary" | "incorrect_or_hidden_pricing" | "misleading_description" | "property_unavailable_or_stale" | "prohibited_or_unsafe_content" | "privacy_sensitive_information_exposed" | "inappropriate_or_copied_media" | "suspected_scam_or_advance_payment_fraud" | "location_mismatch" | "other",
   notes?: string,
   beforeSummary?: Record<string, unknown>,
