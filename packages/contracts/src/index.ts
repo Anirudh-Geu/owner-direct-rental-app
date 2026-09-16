@@ -23,46 +23,57 @@ export const ErrorCodeSchema = z.enum([
   'VALIDATION_FAILED',
   'RATE_LIMITED',
   'IDEMPOTENCY_CONFLICT',
+  'VERSION_CONFLICT',
   'STATE_CONFLICT',
-  'INTERNAL_ERROR'
+  'UPLOAD_REJECTED',
+  'BLOCKED',
+  'SUSPENDED',
+  'INTERNAL_ERROR',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 
 export const HealthDataSchema = z.object({ status: z.literal('ok'), version: z.string().min(1) });
 export const CorrelationIdSchema = z.string().uuid();
 export const ApiSuccessSchema = <T extends z.ZodType>(data: T) =>
-  z.object({ ok: z.literal(true), data, meta: z.object({ correlationId: CorrelationIdSchema }).optional() });
+  z.object({
+    ok: z.literal(true),
+    data,
+    meta: z.object({ correlationId: CorrelationIdSchema }).optional(),
+  });
 export const ApiErrorSchema = z.object({
   ok: z.literal(false),
   error: z.object({
     code: ErrorCodeSchema,
     message: z.string(),
     details: z.unknown().optional(),
-    correlationId: CorrelationIdSchema
-  })
+    correlationId: CorrelationIdSchema,
+  }),
 });
 
 export const DeviceSchema = z.object({
   deviceId: z.string().trim().min(6).max(128),
   platform: z.enum(['android', 'ios', 'web', 'unknown']),
-  pushToken: z.string().trim().max(256).optional()
+  pushToken: z.string().trim().max(256).optional(),
 });
 
 export const OtpStartRequestSchema = z.object({
-  phoneNumber: z.string().trim().regex(/^\+[1-9]\d{7,14}$/),
-  device: DeviceSchema
+  phoneNumber: z
+    .string()
+    .trim()
+    .regex(/^\+[1-9]\d{7,14}$/),
+  device: DeviceSchema,
 });
 
 export const OtpStartResponseSchema = z.object({
   requestId: z.string().min(12),
   resendAvailableAt: z.string().datetime(),
-  fictionalTestNumber: z.boolean()
+  fictionalTestNumber: z.boolean(),
 });
 
 export const SessionRequestSchema = z.object({
   language: LocaleSchema.optional(),
   device: DeviceSchema,
-  activeRole: SelfSelectableRoleSchema.optional()
+  activeRole: SelfSelectableRoleSchema.optional(),
 });
 
 export const UserDtoSchema = z.object({
@@ -75,7 +86,7 @@ export const UserDtoSchema = z.object({
   displayName: z.string().optional(),
   age18Declared: z.boolean(),
   status: z.enum(['active', 'warned', 'suspended', 'banned', 'deletion_pending', 'deleted']),
-  memberSince: z.string().datetime()
+  memberSince: z.string().datetime(),
 });
 export type UserDto = z.infer<typeof UserDtoSchema>;
 
@@ -86,54 +97,687 @@ export const ConsentRecordDtoSchema = z.object({
   granted: z.boolean(),
   recordedAt: z.string().datetime(),
   language: LocaleSchema,
-  source: z.enum(['mobile_onboarding', 'mobile_settings', 'api'])
+  source: z.enum(['mobile_onboarding', 'mobile_settings', 'api']),
 });
 export type ConsentRecordDto = z.infer<typeof ConsentRecordDtoSchema>;
 
 export const ProfilePatchSchema = z.object({
   displayName: z.string().trim().min(1).max(80).optional(),
   language: LocaleSchema.optional(),
-  seekerProfile: z.object({ preferredCities: z.array(z.string().trim().min(1).max(80)).max(10).optional() }).optional(),
+  seekerProfile: z
+    .object({ preferredCities: z.array(z.string().trim().min(1).max(80)).max(10).optional() })
+    .optional(),
   ownerProfile: z
     .object({
       businessName: z.string().trim().min(1).max(120).optional(),
-      managerName: z.string().trim().min(1).max(80).optional()
+      managerName: z.string().trim().min(1).max(80).optional(),
     })
-    .optional()
+    .optional(),
 });
 
 export const PreferencesPatchSchema = z.object({
   marketingConsent: z.boolean().optional(),
   analyticsOptIn: z.boolean().optional(),
-  language: LocaleSchema.optional()
+  language: LocaleSchema.optional(),
 });
 
 export const RoleSwitchRequestSchema = z.object({ activeRole: SelfSelectableRoleSchema });
-export const AgeDeclarationRequestSchema = z.object({ confirmed18: z.literal(true), consentVersion: z.string().min(1).max(40) });
+export const AgeDeclarationRequestSchema = z.object({
+  confirmed18: z.literal(true),
+  consentVersion: z.string().min(1).max(40),
+});
 export const ConsentRequestSchema = z.object({
   consentType: ConsentTypeSchema,
   version: z.string().min(1).max(40),
   granted: z.boolean(),
   language: LocaleSchema,
-  source: z.enum(['mobile_onboarding', 'mobile_settings', 'api'])
+  source: z.enum(['mobile_onboarding', 'mobile_settings', 'api']),
 });
 export const DeleteAccountRequestSchema = z.object({
   reason: z.string().trim().max(500).optional(),
-  confirmationCode: z.literal('DELETE')
+  confirmationCode: z.literal('DELETE'),
 });
 
+export const listingCategories = [
+  'pg_hostel_bed',
+  'shared_room',
+  'independent_room',
+  'studio_1rk',
+  'flat',
+  'independent_house',
+] as const;
+export const ListingCategorySchema = z.enum(listingCategories);
+export type ListingCategory = z.infer<typeof ListingCategorySchema>;
+
+export const listingCategoryLabels: Record<ListingCategory, { en: string; hi: string }> = {
+  pg_hostel_bed: { en: 'PG/hostel bed', hi: 'PG/hostel bed' },
+  shared_room: { en: 'Shared room', hi: 'Shared room' },
+  independent_room: { en: 'Independent room', hi: 'Independent room' },
+  studio_1rk: { en: '1RK/studio', hi: '1RK/studio' },
+  flat: { en: 'Flat', hi: 'Flat' },
+  independent_house: { en: 'Independent house', hi: 'Independent house' },
+};
+
+export const PublisherRoleSchema = z.enum(['property_owner', 'pg_manager']);
+export type PublisherRole = z.infer<typeof PublisherRoleSchema>;
+
+export const listingStates = [
+  'draft',
+  'automated_check',
+  'manual_review',
+  'changes_required',
+  'live',
+  'paused',
+  'occupied',
+  'expired',
+  'hidden',
+  'suspended',
+  'rejected',
+] as const;
+export const ListingStateSchema = z.enum(listingStates);
+export type ListingState = z.infer<typeof ListingStateSchema>;
+
+export const Phase3ADraftTransitionSchema = z.object({
+  from: z.literal('draft'),
+  to: z.literal('draft'),
+});
+export type Phase3ADraftTransition = z.infer<typeof Phase3ADraftTransitionSchema>;
+
+export const IdempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(8)
+  .max(128)
+  .regex(/^[A-Za-z0-9._:-]+$/);
+export type IdempotencyKey = z.infer<typeof IdempotencyKeySchema>;
+
+export const RupeesSchema = z.number().int().min(0).max(100_000_000);
+export type Rupees = z.infer<typeof RupeesSchema>;
+
+export const GeoPointSchema = z
+  .object({
+    latitude: z.number().min(6).max(38),
+    longitude: z.number().min(68).max(98),
+    precision: z.enum(['approximate', 'manual_area', 'provider_pin']).default('approximate'),
+  })
+  .strict();
+
+export const IndianAddressSchema = z
+  .object({
+    addressLine1: z.string().trim().min(1).max(160).optional(),
+    addressLine2: z.string().trim().min(1).max(160).optional(),
+    landmarkText: z.string().trim().min(1).max(120).optional(),
+    locality: z.string().trim().min(1).max(80).optional(),
+    city: z.string().trim().min(1).max(80).optional(),
+    state: z.string().trim().min(1).max(80).optional(),
+    postalCode: z
+      .string()
+      .trim()
+      .regex(/^[1-9][0-9]{5}$/)
+      .optional(),
+  })
+  .strict();
+
+export const ListingLocationDraftSchema = z
+  .object({
+    address: IndianAddressSchema.optional(),
+    publicLocationLabel: z.string().trim().min(1).max(120).optional(),
+    publicLocationMode: z.enum(['locality_only', 'near_landmark', 'approximate_area']).optional(),
+    approximateGeo: GeoPointSchema.optional(),
+    neighborhoodNotes: z.string().trim().max(1000).optional(),
+  })
+  .strict();
+
+export const RecurringChargeDraftSchema = z
+  .object({
+    label: z.string().trim().min(1).max(80),
+    amountRupees: RupeesSchema,
+  })
+  .strict();
+
+export const ListingCostDraftSchema = z
+  .object({
+    baseRentRupees: RupeesSchema.optional(),
+    depositRupees: RupeesSchema.optional(),
+    maintenanceRupees: RupeesSchema.optional(),
+    mealChargeRupees: RupeesSchema.optional(),
+    electricityMethod: z
+      .enum(['included', 'metered', 'fixed', 'actuals', 'not_included'])
+      .optional(),
+    electricityFixedRupees: RupeesSchema.optional(),
+    waterRupees: RupeesSchema.optional(),
+    wifiRupees: RupeesSchema.optional(),
+    otherRecurringCharges: z.array(RecurringChargeDraftSchema).max(12).optional(),
+  })
+  .strict();
+
+export const ListingDetailsDraftSchema = z
+  .object({
+    furnishing: z.enum(['unfurnished', 'semi_furnished', 'furnished']).optional(),
+    floor: z.number().int().min(-2).max(200).optional(),
+    totalFloors: z.number().int().min(0).max(200).optional(),
+    sizeSqFt: z.number().int().min(20).max(100_000).optional(),
+    availabilityDate: z.string().datetime().optional(),
+    minimumStayMonths: z.number().int().min(0).max(120).optional(),
+    noticePeriodDays: z.number().int().min(0).max(365).optional(),
+    lockInMonths: z.number().int().min(0).max(120).optional(),
+    roomType: z.string().trim().min(1).max(80).optional(),
+    sharingCount: z.number().int().min(1).max(20).optional(),
+    totalBeds: z.number().int().min(1).max(500).optional(),
+    availableBeds: z.number().int().min(0).max(500).optional(),
+    roomAvailable: z.boolean().optional(),
+    bedAvailable: z.boolean().optional(),
+    unitAvailable: z.boolean().optional(),
+    bhk: z.number().int().min(0).max(20).optional(),
+    roomCount: z.number().int().min(1).max(100).optional(),
+    bathroomCount: z.number().int().min(0).max(50).optional(),
+    floorsInHouse: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+export const ListingPoliciesDraftSchema = z
+  .object({
+    genderPolicy: z.enum(['male', 'female', 'any', 'family', 'other']).optional(),
+    tenantPreference: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+    familyBachelorPreference: z.enum(['family', 'bachelors', 'family_or_bachelors']).optional(),
+    meals: z.enum(['included', 'available_paid', 'not_available']).optional(),
+    cooking: z.enum(['allowed', 'not_allowed', 'limited']).optional(),
+    smoking: z.enum(['allowed', 'not_allowed']).optional(),
+    pets: z.enum(['allowed', 'not_allowed', 'case_by_case']).optional(),
+    curfew: z.string().trim().min(1).max(160).optional(),
+    visitorPolicy: z.string().trim().min(1).max(300).optional(),
+    bathroomAccess: z.enum(['attached', 'private', 'shared']).optional(),
+    kitchenSetup: z.enum(['private', 'shared', 'none']).optional(),
+    utilityChargingMethod: z.enum(['included', 'metered', 'fixed', 'actuals']).optional(),
+    parking: z.enum(['none', 'two_wheeler', 'four_wheeler', 'two_and_four_wheeler']).optional(),
+    houseRules: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  })
+  .strict();
+
+export const ListingUnitDraftSchema = z
+  .object({
+    clientId: z.string().trim().min(1).max(80).optional(),
+    roomType: z.string().trim().min(1).max(80).optional(),
+    occupancy: z.number().int().min(1).max(20).optional(),
+    totalBeds: z.number().int().min(1).max(500).optional(),
+    availableBeds: z.number().int().min(0).max(500).optional(),
+    rentOverrideRupees: RupeesSchema.optional(),
+    availabilityDate: z.string().datetime().optional(),
+    genderPolicy: z.enum(['male', 'female', 'any', 'family', 'other']).optional(),
+    status: z.enum(['draft', 'available', 'occupied', 'paused']).optional(),
+    version: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+export const ListingDraftFieldsSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120).optional(),
+    description: z.string().trim().min(1).max(3000).optional(),
+    location: ListingLocationDraftSchema.optional(),
+    cost: ListingCostDraftSchema.optional(),
+    details: ListingDetailsDraftSchema.optional(),
+    policies: ListingPoliciesDraftSchema.optional(),
+    amenities: z.array(z.string().trim().min(1).max(80)).max(80).optional(),
+    units: z.array(ListingUnitDraftSchema).max(100).optional(),
+    zeroBrokerageClaimed: z.boolean().optional(),
+  })
+  .strict();
+
+export const ListingDraftCreateRequestSchema = ListingDraftFieldsSchema.extend({
+  category: ListingCategorySchema,
+}).strict();
+export type ListingDraftCreateRequest = z.infer<typeof ListingDraftCreateRequestSchema>;
+
+export const ListingDraftUpdateRequestSchema = ListingDraftFieldsSchema.extend({
+  version: z.number().int().min(1),
+  category: ListingCategorySchema.optional(),
+  targetStatus: ListingStateSchema.optional(),
+}).strict();
+export type ListingDraftUpdateRequest = z.infer<typeof ListingDraftUpdateRequestSchema>;
+
+export const RequiredFieldKeySchema = z.enum([
+  'category',
+  'publisherRole',
+  'title',
+  'location.address',
+  'location.address.city',
+  'location.address.locality',
+  'location.publicLocationLabel',
+  'location.publicLocationMode',
+  'cost.baseRentRupees',
+  'cost.depositRupees',
+  'cost.maintenanceRupees',
+  'cost.mealChargeRupees',
+  'cost.electricityMethod',
+  'cost.waterRupees',
+  'cost.wifiRupees',
+  'details.availabilityDate',
+  'details.minimumStayMonths',
+  'details.noticePeriodDays',
+  'details.furnishing',
+  'amenities',
+  'policies.tenantPreference',
+  'policies.houseRules',
+  'zeroBrokerageClaimed',
+  'publisherDeclaration',
+  'termsAcceptance',
+  'photos.requiredGuidedSet',
+  'details.roomType',
+  'details.sharingCount',
+  'details.totalBeds',
+  'details.availableBeds',
+  'policies.genderPolicy',
+  'policies.meals',
+  'policies.curfew',
+  'policies.visitorPolicy',
+  'policies.bathroomAccess',
+  'amenities.wifi',
+  'amenities.laundry',
+  'amenities.powerBackup',
+  'details.bedAvailable',
+  'policies.cooking',
+  'details.roomAvailable',
+  'details.floor',
+  'details.unitAvailable',
+  'policies.kitchenSetup',
+  'details.sizeSqFt',
+  'policies.utilityChargingMethod',
+  'details.bhk',
+  'details.roomCount',
+  'details.bathroomCount',
+  'policies.familyBachelorPreference',
+  'policies.parking',
+  'details.floorsInHouse',
+]);
+export type RequiredFieldKey = z.infer<typeof RequiredFieldKeySchema>;
+
+export const RequiredFieldRuleSchema = z
+  .object({
+    key: RequiredFieldKeySchema,
+    labelKey: z.string().min(1),
+    severity: z.enum(['required_for_submission']),
+    phase: z.literal('phase_3a'),
+  })
+  .strict();
+export type RequiredFieldRule = z.infer<typeof RequiredFieldRuleSchema>;
+
+export const RequiredFieldMatrixSchema = z
+  .object({
+    category: ListingCategorySchema,
+    version: z.literal('phase3a-v1'),
+    status: z.literal('active'),
+    fields: z.array(RequiredFieldRuleSchema),
+  })
+  .strict();
+export type RequiredFieldMatrix = z.infer<typeof RequiredFieldMatrixSchema>;
+
+const rule = (key: RequiredFieldKey): RequiredFieldRule => ({
+  key,
+  labelKey: `listing.required.${key}`,
+  severity: 'required_for_submission',
+  phase: 'phase_3a',
+});
+
+export const commonListingRequiredFieldKeys = [
+  'category',
+  'publisherRole',
+  'title',
+  'location.address',
+  'location.address.city',
+  'location.address.locality',
+  'location.publicLocationLabel',
+  'location.publicLocationMode',
+  'cost.baseRentRupees',
+  'cost.depositRupees',
+  'cost.maintenanceRupees',
+  'cost.mealChargeRupees',
+  'cost.electricityMethod',
+  'cost.waterRupees',
+  'cost.wifiRupees',
+  'details.availabilityDate',
+  'details.minimumStayMonths',
+  'details.noticePeriodDays',
+  'details.furnishing',
+  'amenities',
+  'policies.tenantPreference',
+  'policies.houseRules',
+  'zeroBrokerageClaimed',
+  'publisherDeclaration',
+  'termsAcceptance',
+  'photos.requiredGuidedSet',
+] as const satisfies readonly RequiredFieldKey[];
+
+export const categorySpecificRequiredFieldKeys: Record<
+  ListingCategory,
+  readonly RequiredFieldKey[]
+> = {
+  pg_hostel_bed: [
+    'details.roomType',
+    'details.sharingCount',
+    'details.totalBeds',
+    'details.availableBeds',
+    'policies.genderPolicy',
+    'policies.meals',
+    'policies.curfew',
+    'policies.visitorPolicy',
+    'policies.bathroomAccess',
+    'amenities.wifi',
+    'amenities.laundry',
+    'amenities.powerBackup',
+  ],
+  shared_room: [
+    'details.sharingCount',
+    'details.bedAvailable',
+    'policies.genderPolicy',
+    'policies.tenantPreference',
+    'policies.bathroomAccess',
+    'policies.cooking',
+    'policies.visitorPolicy',
+  ],
+  independent_room: [
+    'details.roomAvailable',
+    'policies.bathroomAccess',
+    'policies.cooking',
+    'policies.visitorPolicy',
+    'details.floor',
+    'details.furnishing',
+  ],
+  studio_1rk: [
+    'details.unitAvailable',
+    'policies.kitchenSetup',
+    'policies.bathroomAccess',
+    'details.furnishing',
+    'details.floor',
+    'details.sizeSqFt',
+    'policies.utilityChargingMethod',
+  ],
+  flat: [
+    'details.bhk',
+    'details.bathroomCount',
+    'details.furnishing',
+    'details.floor',
+    'details.sizeSqFt',
+    'policies.familyBachelorPreference',
+    'policies.parking',
+  ],
+  independent_house: [
+    'details.roomCount',
+    'details.bathroomCount',
+    'details.furnishing',
+    'details.floorsInHouse',
+    'details.sizeSqFt',
+    'policies.parking',
+    'policies.familyBachelorPreference',
+  ],
+};
+
+export const listingRequiredFieldMatrices = Object.fromEntries(
+  listingCategories.map((category) => [
+    category,
+    {
+      category,
+      version: 'phase3a-v1',
+      status: 'active',
+      fields: [
+        ...commonListingRequiredFieldKeys,
+        ...categorySpecificRequiredFieldKeys[category],
+      ].map(rule),
+    },
+  ]),
+) as Record<ListingCategory, RequiredFieldMatrix>;
+
+export const MissingFieldSchema = z
+  .object({
+    key: RequiredFieldKeySchema,
+    labelKey: z.string().min(1),
+  })
+  .strict();
+export type MissingField = z.infer<typeof MissingFieldSchema>;
+
+export const PublicListingDtoSchema = z
+  .object({
+    id: z.string(),
+    category: ListingCategorySchema,
+    status: ListingStateSchema,
+    title: z.string().optional(),
+    location: z
+      .object({
+        city: z.string().optional(),
+        locality: z.string().optional(),
+        publicLocationLabel: z.string().optional(),
+      })
+      .strict(),
+    cost: z
+      .object({
+        baseRentRupees: RupeesSchema.optional(),
+        depositRupees: RupeesSchema.optional(),
+        currency: z.literal('INR'),
+      })
+      .strict(),
+    trustSignals: z
+      .object({
+        selfDeclaredPublisherRole: PublisherRoleSchema,
+        phoneVerified: z.boolean(),
+        zeroBrokerageClaimed: z.boolean(),
+      })
+      .strict(),
+    version: z.number().int().min(1),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type PublicListingDto = z.infer<typeof PublicListingDtoSchema>;
+
+export const OwnerListingDtoSchema = z
+  .object({
+    id: z.string(),
+    ownerId: z.string(),
+    category: ListingCategorySchema,
+    publisherRole: PublisherRoleSchema,
+    status: ListingStateSchema,
+    draft: ListingDraftFieldsSchema,
+    missingRequiredFields: z.array(MissingFieldSchema),
+    version: z.number().int().min(1),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type OwnerListingDto = z.infer<typeof OwnerListingDtoSchema>;
+
+export const AdminListingDtoSchema = OwnerListingDtoSchema.extend({
+  automatedCheckSummary: z
+    .object({
+      latestRunId: z.string().optional(),
+      riskScore: z.number().min(0).max(100),
+      flags: z.array(z.string()),
+    })
+    .strict(),
+});
+export type AdminListingDto = z.infer<typeof AdminListingDtoSchema>;
+
+export const ListingListMineResponseSchema = z
+  .object({
+    results: z.array(OwnerListingDtoSchema),
+    nextCursor: z.string().optional(),
+  })
+  .strict();
+export type ListingListMineResponse = z.infer<typeof ListingListMineResponseSchema>;
+
+export const ListingRequirementsResponseSchema = z
+  .object({ matrix: RequiredFieldMatrixSchema })
+  .strict();
+export type ListingRequirementsResponse = z.infer<typeof ListingRequirementsResponseSchema>;
+
+export type ListingRequiredFieldSource = {
+  category?: ListingCategory;
+  publisherRole?: PublisherRole;
+  title?: string;
+  location?: z.infer<typeof ListingLocationDraftSchema>;
+  cost?: z.infer<typeof ListingCostDraftSchema>;
+  details?: z.infer<typeof ListingDetailsDraftSchema>;
+  policies?: z.infer<typeof ListingPoliciesDraftSchema>;
+  amenities?: string[];
+  zeroBrokerageClaimed?: boolean;
+  publisherDeclarationAccepted?: boolean;
+  termsAccepted?: boolean;
+  guidedPhotoLabels?: string[];
+};
+
+export const getListingRequiredFieldMatrix = (category: ListingCategory) =>
+  listingRequiredFieldMatrices[category];
+
+export const getMissingListingRequiredFields = (
+  listing: ListingRequiredFieldSource,
+): MissingField[] => {
+  const category = listing.category;
+  if (!category) return [toMissingField(rule('category'))];
+  return listingRequiredFieldMatrices[category].fields
+    .filter((field) => !hasRequiredValue(listing, field.key))
+    .map(toMissingField);
+};
+
+const toMissingField = (field: RequiredFieldRule): MissingField => ({
+  key: field.key,
+  labelKey: field.labelKey,
+});
+
+const hasRequiredValue = (listing: ListingRequiredFieldSource, key: RequiredFieldKey): boolean => {
+  switch (key) {
+    case 'category':
+      return Boolean(listing.category);
+    case 'publisherRole':
+      return Boolean(listing.publisherRole);
+    case 'title':
+      return hasText(listing.title);
+    case 'location.address':
+      return Boolean(listing.location?.address);
+    case 'location.address.city':
+      return hasText(listing.location?.address?.city);
+    case 'location.address.locality':
+      return hasText(listing.location?.address?.locality);
+    case 'location.publicLocationLabel':
+      return hasText(listing.location?.publicLocationLabel);
+    case 'location.publicLocationMode':
+      return Boolean(listing.location?.publicLocationMode);
+    case 'cost.baseRentRupees':
+      return listing.cost?.baseRentRupees !== undefined;
+    case 'cost.depositRupees':
+      return listing.cost?.depositRupees !== undefined;
+    case 'cost.maintenanceRupees':
+      return listing.cost?.maintenanceRupees !== undefined;
+    case 'cost.mealChargeRupees':
+      return listing.cost?.mealChargeRupees !== undefined;
+    case 'cost.electricityMethod':
+      return Boolean(listing.cost?.electricityMethod);
+    case 'cost.waterRupees':
+      return listing.cost?.waterRupees !== undefined;
+    case 'cost.wifiRupees':
+      return listing.cost?.wifiRupees !== undefined;
+    case 'details.availabilityDate':
+      return hasText(listing.details?.availabilityDate);
+    case 'details.minimumStayMonths':
+      return listing.details?.minimumStayMonths !== undefined;
+    case 'details.noticePeriodDays':
+      return listing.details?.noticePeriodDays !== undefined;
+    case 'details.furnishing':
+      return Boolean(listing.details?.furnishing);
+    case 'amenities':
+      return hasItems(listing.amenities);
+    case 'policies.tenantPreference':
+      return hasItems(listing.policies?.tenantPreference);
+    case 'policies.houseRules':
+      return hasItems(listing.policies?.houseRules);
+    case 'zeroBrokerageClaimed':
+      return listing.zeroBrokerageClaimed === true;
+    case 'publisherDeclaration':
+      return listing.publisherDeclarationAccepted === true;
+    case 'termsAcceptance':
+      return listing.termsAccepted === true;
+    case 'photos.requiredGuidedSet':
+      return hasItems(listing.guidedPhotoLabels);
+    case 'details.roomType':
+      return hasText(listing.details?.roomType);
+    case 'details.sharingCount':
+      return listing.details?.sharingCount !== undefined;
+    case 'details.totalBeds':
+      return listing.details?.totalBeds !== undefined;
+    case 'details.availableBeds':
+      return listing.details?.availableBeds !== undefined;
+    case 'policies.genderPolicy':
+      return Boolean(listing.policies?.genderPolicy);
+    case 'policies.meals':
+      return Boolean(listing.policies?.meals);
+    case 'policies.curfew':
+      return hasText(listing.policies?.curfew);
+    case 'policies.visitorPolicy':
+      return hasText(listing.policies?.visitorPolicy);
+    case 'policies.bathroomAccess':
+      return Boolean(listing.policies?.bathroomAccess);
+    case 'amenities.wifi':
+      return includesNormalized(listing.amenities, 'wifi');
+    case 'amenities.laundry':
+      return includesNormalized(listing.amenities, 'laundry');
+    case 'amenities.powerBackup':
+      return (
+        includesNormalized(listing.amenities, 'power_backup') ||
+        includesNormalized(listing.amenities, 'power backup')
+      );
+    case 'details.bedAvailable':
+      return listing.details?.bedAvailable !== undefined;
+    case 'policies.cooking':
+      return Boolean(listing.policies?.cooking);
+    case 'details.roomAvailable':
+      return listing.details?.roomAvailable !== undefined;
+    case 'details.floor':
+      return listing.details?.floor !== undefined;
+    case 'details.unitAvailable':
+      return listing.details?.unitAvailable !== undefined;
+    case 'policies.kitchenSetup':
+      return Boolean(listing.policies?.kitchenSetup);
+    case 'details.sizeSqFt':
+      return listing.details?.sizeSqFt !== undefined;
+    case 'policies.utilityChargingMethod':
+      return Boolean(listing.policies?.utilityChargingMethod);
+    case 'details.bhk':
+      return listing.details?.bhk !== undefined;
+    case 'details.roomCount':
+      return listing.details?.roomCount !== undefined;
+    case 'details.bathroomCount':
+      return listing.details?.bathroomCount !== undefined;
+    case 'policies.familyBachelorPreference':
+      return Boolean(listing.policies?.familyBachelorPreference);
+    case 'policies.parking':
+      return Boolean(listing.policies?.parking);
+    case 'details.floorsInHouse':
+      return listing.details?.floorsInHouse !== undefined;
+  }
+};
+
+const hasText = (value: string | undefined) => Boolean(value?.trim());
+const hasItems = (value: readonly unknown[] | undefined) => Boolean(value?.length);
+const includesNormalized = (values: readonly string[] | undefined, expected: string) =>
+  Boolean(values?.some((value) => value.trim().toLowerCase().replaceAll('-', '_') === expected));
+
 export interface OtpProvider {
-  startPhoneVerification(input: { phoneNumber: string; deviceId: string }): Promise<{ requestId: string; resendAvailableAt: string }>;
+  startPhoneVerification(input: {
+    phoneNumber: string;
+    deviceId: string;
+  }): Promise<{ requestId: string; resendAvailableAt: string }>;
   verifyIdentityToken(token: string): Promise<{ subject: string; phoneVerified: boolean }>;
 }
 export interface MapProvider {
   geocode(query: string): Promise<readonly { latitude: number; longitude: number }[]>;
 }
 export interface MediaProvider {
-  createSignedPhotoUpload(input: { mimeType: string; sizeBytes: number }): Promise<{ uploadUrl: string; expiresAt: string }>;
+  createSignedPhotoUpload(input: {
+    mimeType: string;
+    sizeBytes: number;
+  }): Promise<{ uploadUrl: string; expiresAt: string }>;
 }
 export interface AnalyticsProvider {
-  track(event: { name: string; properties: Readonly<Record<string, string | number | boolean>> }): Promise<void>;
+  track(event: {
+    name: string;
+    properties: Readonly<Record<string, string | number | boolean>>;
+  }): Promise<void>;
 }
 export interface CrashReporter {
   capture(error: Error, context: Readonly<Record<string, string>>): void;
