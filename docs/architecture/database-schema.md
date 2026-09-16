@@ -306,36 +306,37 @@ Indexes: `{ propertyId: 1, status: 1 }`, `{ propertyId: 1, roomType: 1 }`, `{ st
 
 ### 3.10 `mediaAssets`
 
-Listing photos, avatars, report attachments, support attachments, and future-reserved listing video metadata. First-release public listing media is photo-only; no first-release endpoint or screen exposes listing video upload.
+Private draft listing photos for the Phase 3B media pipeline. The implemented routes are photo-only and do not store avatars, report/support attachments, videos, public listing media, or ownership/identity/property-control/Aadhaar/registry/bill/tax/lease/authorization documents.
 
 ```ts
 {
   _id: ObjectId,
-  ownerId: ObjectId,
-  propertyId?: ObjectId,
-  purpose: "listing_public_photo" | "report_attachment" | "support_attachment" | "avatar" | "listing_video_future_reserved",
-  type: "image" | "video",
+  listingId: ObjectId | string,
+  ownerId: ObjectId | string,
   provider: "cloudinary",
-  providerInterfaceVersion: string,
+  providerAssetId: string,
   publicId: string,
-  secureUrl?: string,
-  private: boolean,
-  label?: "cover" | "sleeping_area" | "bathroom" | "kitchen_common" | "exterior_entrance" | "other",
-  moderationStatus: "pending" | "approved" | "rejected" | "hidden",
-  metadataStripped: boolean,
-  perceptualHash?: string,
-  containsPhoneNumber?: boolean,
-  fileSignature: string,
-  sizeBytes: number,
-  width?: number,
-  height?: number,
-  durationSeconds?: number,
-  videoProcessingStatus?: "future_reserved" | "pending" | "processed" | "failed",
+  resourceType: "image",
+  format: "jpg" | "jpeg" | "png" | "webp" | "avif",
+  mimeType: "image/jpeg" | "image/png" | "image/webp" | "image/avif",
+  bytes: number,
+  width: number,
+  height: number,
+  guidedLabel?: "exterior" | "room" | "bathroom" | "kitchen" | "common_area" | "cover" | "other",
+  sortOrder: number,
+  status: "ready" | "delete_pending" | "deleted" | "rejected",
+  version: number,
+  orderVersion: number,
+  deleteFailureReason?: string,
+  createdAt: Date,
+  updatedAt: Date,
   deletedAt?: Date
 }
 ```
 
-Indexes: `{ propertyId: 1, purpose: 1, moderationStatus: 1 }`, `{ ownerId: 1, createdAt: -1 }`, `{ perceptualHash: 1 }` sparse, `{ containsPhoneNumber: 1 }`
+Indexes: `{ listingId: 1, sortOrder: 1, status: 1 }`, `{ ownerId: 1, createdAt: -1 }`, unique `{ provider: 1, providerAssetId: 1 }`, unique `{ provider: 1, publicId: 1 }`, `{ status: 1, updatedAt: -1 }`, `{ listingId: 1, ownerId: 1, orderVersion: 1 }`
+
+Phase 3B uses optimistic order concurrency through `orderVersion`. Provider asset/public ID uniqueness prevents attaching the same Cloudinary asset twice, including across idempotent completion retries.
 
 ### 3.11 `favorites`
 

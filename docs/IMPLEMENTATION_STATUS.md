@@ -71,6 +71,22 @@ Phase 3A is a private engineering foundation only. It is not a public release, n
 
 Explicitly not implemented in Phase 3A: Cloudinary integration, image/video upload, document verification or upload, public search/map, listing publication, fake automated-check results, fake moderation decisions, payments, chat/contact/visits, and public listing pages.
 
+## Phase 3B implementation status
+
+Phase 3B is private media infrastructure only. It does not complete Phase 3, publish listings, expose public search/detail/media endpoints, or implement automated risk/moderation checks.
+
+- [x] Shared media contracts define signed listing-photo upload requests/responses, upload completion, owner/public/admin media DTO boundaries, reorder requests, deletion request validation, approved raster MIME types/formats, guided photo labels, integer byte limits, positive dimensions, bounded filenames, and secret/private-metadata exclusion.
+- [x] The API exposes private draft-only listing media endpoints under `/api/v1/listings/:id/media`: signed upload, completion, list, reorder, and idempotent delete.
+- [x] Listing media operations require authentication, `listing:manage`, active owner/PG-manager role, age declaration, server-side listing ownership, and draft state. Cross-owner access returns 404.
+- [x] Signed uploads are short-lived, server-scoped to configured Cloudinary folders/public IDs, and never expose `CLOUDINARY_API_SECRET`.
+- [x] Cloudinary integration is behind the replaceable media-provider interface. Runtime supports a Cloudinary provider when configured and a deterministic fake provider for tests/local incomplete configuration. Staging and production reject incomplete Cloudinary configuration.
+- [x] Upload completion verifies the signed upload parameters, verifies the Cloudinary response signature, inspects provider resource metadata before persistence, rejects unsupported/oversized/malformed/mismatched assets, enforces `resource_type=image`, and prevents duplicate provider assets.
+- [x] `mediaAssets` persistence tracks listing/owner/provider identity, public ID/provider asset ID, resource type, format, MIME type, bytes, dimensions, guided label, sort/order version, status, optimistic version, timestamps, and deletion state with Mongoose indexes and in-memory tests.
+- [x] Delivery DTOs return transformed thumbnail/display URLs with automatic quality/format delivery. Public transformed Cloudinary deliveries strip metadata when transformations are applied by default; this PR does not claim original upload metadata is stripped at rest.
+- [x] Tests cover owner/PG-manager authorization, seeker/unauthenticated rejection, cross-owner 404, non-draft rejection, expired/invalid signatures, folder/public-ID forgery, unsupported MIME/format and video/PDF/SVG rejection, oversized/invalid-dimension/mismatched assets, max-photo limit, duplicate completion retry, stale reorder, provider delete retry behavior, DTO secrecy, model caching/indexes/enums, no Cloudinary network calls, and absence of document-upload fields/routes.
+
+Explicitly not implemented in Phase 3B: mobile listing wizard, public listing/search/map/detail/media endpoints, listing publication, automated approval or risk scores, manual moderation UI, video, identity/ownership/Aadhaar/registry/bill/tax/lease/authorization documents, payments, chat, contact, and visits.
+
 ## Required future credentials and configuration
 
-Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts. Later provider phases require Google Maps, Cloudinary, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
+Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts. Cloudinary media use requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER`, `CLOUDINARY_SIGNATURE_TTL_SECONDS`, `MEDIA_MAX_BYTES`, and `MEDIA_MAX_PHOTOS_PER_LISTING`; staging and production reject incomplete Cloudinary configuration. Later provider phases still require Google Maps, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.

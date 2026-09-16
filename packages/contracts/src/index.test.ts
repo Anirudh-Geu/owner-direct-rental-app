@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApiErrorSchema,
+  CompleteListingPhotoUploadRequestSchema,
   HealthDataSchema,
   ListingDraftCreateRequestSchema,
+  OwnerMediaDtoSchema,
   PublicListingDtoSchema,
+  ReorderListingMediaRequestSchema,
+  SignedListingPhotoUploadRequestSchema,
   UserRoleSchema,
   getMissingListingRequiredFields,
   listingCategories,
@@ -18,6 +22,100 @@ describe('shared contracts', () => {
 
   it('rejects malformed errors', () => {
     expect(ApiErrorSchema.safeParse({ ok: false, error: { code: 'NOPE' } }).success).toBe(false);
+  });
+});
+
+describe('Phase 3B media contracts', () => {
+  it('accepts only approved photo upload requests', () => {
+    expect(
+      SignedListingPhotoUploadRequestSchema.safeParse({
+        fileName: 'room.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 1024,
+        guidedLabel: 'room',
+      }).success,
+    ).toBe(true);
+    expect(
+      SignedListingPhotoUploadRequestSchema.safeParse({
+        fileName: 'proof.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+      }).success,
+    ).toBe(false);
+    expect(
+      SignedListingPhotoUploadRequestSchema.safeParse({
+        fileName: 'vector.svg',
+        mimeType: 'image/svg+xml',
+        sizeBytes: 1024,
+      }).success,
+    ).toBe(false);
+    expect(
+      SignedListingPhotoUploadRequestSchema.safeParse({
+        fileName: 'walkthrough.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 1024,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('requires positive media metadata and unique reorder IDs', () => {
+    expect(
+      CompleteListingPhotoUploadRequestSchema.safeParse({
+        publicId: 'folder/listing/photo',
+        version: 1,
+        signature: 'a'.repeat(40),
+        signedUploadTimestamp: 1,
+        signedUploadSignature: 'b'.repeat(40),
+        resourceType: 'image',
+        format: 'jpg',
+        mimeType: 'image/jpeg',
+        bytes: 100,
+        width: 1,
+        height: 1,
+      }).success,
+    ).toBe(true);
+    expect(
+      CompleteListingPhotoUploadRequestSchema.safeParse({
+        publicId: 'folder/listing/photo',
+        version: 1,
+        signature: 'a'.repeat(40),
+        signedUploadTimestamp: 1,
+        signedUploadSignature: 'b'.repeat(40),
+        resourceType: 'image',
+        format: 'jpg',
+        mimeType: 'image/jpeg',
+        bytes: 100,
+        width: 0,
+        height: 1,
+      }).success,
+    ).toBe(false);
+    expect(
+      ReorderListingMediaRequestSchema.safeParse({
+        version: 1,
+        orderedMediaIds: ['m1', 'm1'],
+      }).success,
+    ).toBe(false);
+  });
+
+  it('keeps owner media DTOs free of provider secrets and private metadata', () => {
+    const parsed = OwnerMediaDtoSchema.safeParse({
+      id: 'media-1',
+      listingId: 'listing-1',
+      guidedLabel: 'common_area',
+      sortOrder: 0,
+      status: 'ready',
+      mimeType: 'image/webp',
+      format: 'webp',
+      bytes: 100,
+      width: 100,
+      height: 100,
+      urls: { thumbnail: 'https://example.invalid/t', display: 'https://example.invalid/d' },
+      version: 1,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      providerAssetId: 'secret-provider-field',
+    });
+    expect(parsed.success).toBe(false);
   });
 });
 

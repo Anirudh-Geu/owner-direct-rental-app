@@ -35,7 +35,11 @@ export class InMemoryListingRepository implements ListingRepository {
       return { ok: false as const, reason: 'not_found_or_forbidden' as const };
     }
     if (current.status !== 'draft') {
-      return { ok: false as const, reason: 'invalid_state' as const, currentStatus: current.status };
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: current.status,
+      };
     }
     if (current.version !== input.expectedVersion) {
       return {
@@ -54,5 +58,11 @@ export class InMemoryListingRepository implements ListingRepository {
     };
     this.listings.set(input.id, updated);
     return { ok: true as const, listing: updated };
+  }
+
+  setListingStatusForTest(id: string, status: StoredListing['status']) {
+    const current = this.listings.get(id);
+    if (!current) throw new Error('Listing not found');
+    this.listings.set(id, { ...current, status });
   }
 }
