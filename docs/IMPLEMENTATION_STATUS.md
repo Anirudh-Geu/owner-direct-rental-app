@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-09-05
+Updated: 2026-09-11
 
 ## Phase 1 completion checklist
 
@@ -14,7 +14,7 @@ Updated: 2026-09-05
 - [x] Shared contracts/configuration/UI/testing packages
 - [x] Local MongoDB/Redis Compose file, CI, dependency audit, and Gitleaks secret scanning
 - [x] Safe environment examples and Windows-compatible setup guidance
-- [ ] Dependency installation and automated gates: blocked in this execution environment by HTTP 403 from `https://registry.npmjs.org/`; rerun all commands when registry policy permits access
+- [x] Dependency installation and automated gates re-ran successfully for Phase 2 after approved npm/network access and filesystem access for Vite/Expo build tooling.
 
 ## Architecture implemented
 
@@ -24,22 +24,39 @@ Configuration is environment-specific. The mobile uses Expo/EAS development, sta
 
 ## Validation status
 
-Dependency metadata lookup and `pnpm install` cannot succeed while the package registry returns 403. Consequently lint, compilation, tests, Expo Doctor, and builds cannot be truthfully marked passing in this environment. The exact results must be replaced after access is restored.
+Phase 2 validation ran successfully on 2026-09-11: frozen install, lint, typecheck, tests, web/export build, high-severity audit, and `git diff --check` completed. The audit reported moderate findings only and no high or critical vulnerabilities at the requested threshold.
 
 ## Known limitations
 
-- Firebase Admin bootstrap and persistent user-role lookup belong to Phase 2; the Phase 1 Firebase adapter is an injection boundary, not a production login implementation.
-- Admin authentication UX/API session integration and operational moderation are not implemented.
+- Admin authentication UX/API session integration and operational moderation remain limited to the protected shell; full staff MFA workflows are still a later operational hardening item before beta.
 - Public onboarding, wait-list, support, grievance, and deletion submission APIs/forms are not implemented; pages explain their current availability without simulating submission.
 - Legal text is deliberately brief and provisional pending professional review.
 - Redis is available locally for future scale/queues but is not connected by Phase 1 runtime code.
 - Database models, feature-specific indexes, idempotency storage, audit persistence, workers, provider integrations, and listing required-field matrices follow later backlog phases when their workflows are implemented.
-- Mobile selected Expo SDK 54 baseline could not be reconfirmed against the registry. Expo/OS/store compatibility must be revalidated once registry access is available and again before store submission.
+- Current Expo SDK 54 OS support was rechecked during Phase 2; Expo/store compatibility must still be revalidated again before store submission.
 
 ## Recommended Phase 2 scope
 
 Proceed only with the approved Phase 2 authentication, profiles, roles, consent, age declaration, session security, and account deletion baseline: integrate Firebase phone OTP through the provider interface; persist users and consent versions; enforce server-side status/RBAC/object access; implement admin MFA/session controls and audit events; and build real loading/error/permission states and integration/security tests. Do not add identity/property documents, property-control badges, evidence queues, listings, or other later-phase features.
 
+## Phase 2 implementation status
+
+- [x] Expo SDK 54 mobile config references the Android `google-services.json` and iOS `GoogleService-Info.plist` files by path.
+- [x] Local Firebase client config files are ignored by Git and remain untracked; EAS remote builds must provide file-type environment variables named `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`.
+- [x] Mobile package and bundle identifiers are configured through environment values; development examples use `com.anirudhgeu.ownerdirectrental`.
+- [x] Expo SDK 54 platform support was rechecked against official Expo docs on 2026-09-11: SDK 54 supports iOS 15.1+, and the app keeps the documented Android 10/API 29+ product floor.
+- [x] Mobile phone OTP is behind a `PhoneOtpProvider` abstraction with native Firebase Auth for Android/iOS development builds.
+- [x] Development fictional test-number flow is explicitly gated by non-production environment variables and uses development auth only when enabled.
+- [x] API Firebase Admin token verification is wired through the existing provider boundary without service-account files in the repository.
+- [x] API session, `/me`, preferences, role switching, age declaration, consent record, OTP start, and account-deletion baseline routes are implemented under `/api/v1`.
+- [x] User, consent, data-request, OTP-attempt, and OTP-lock persistence is implemented with Mongo/Mongoose runtime repositories and in-memory test repositories.
+- [x] Self-selected roles are limited to seeker, owner, and PG manager; moderator/administrator roles remain non-self-selectable.
+- [x] OTP abuse controls cover hashed phone, device, and IP counters plus resend cooldown and lockout behavior.
+- [x] Phase 2 tests cover sessions, protected auth, role validation, age declaration, consent records, deletion idempotency, and OTP rate limiting.
+- [x] Firebase Console setup confirmed complete on 2026-09-11: Phone provider enabled, fictional test number configured, and SMS region policy allows India and the United States.
+
+Out of Phase 2 and still intentionally not implemented: Aadhaar, identity documents, ownership/property-control documents, property listings, payments, verification badges, document review queues, and later marketplace workflows.
+
 ## Required future credentials and configuration
 
-Firebase client apps and a least-privilege server service identity; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts. Later provider phases require Google Maps, Cloudinary, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
+Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts. Later provider phases require Google Maps, Cloudinary, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
