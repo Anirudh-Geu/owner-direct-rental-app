@@ -29,14 +29,30 @@ export class InMemoryListingRepository implements ListingRepository {
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
   }
 
-  async updateListingDraft(
-    id: string,
-    patch: Parameters<ListingRepository['updateListingDraft']>[1],
-  ) {
-    const current = this.listings.get(id);
-    if (!current) throw new Error('Listing not found');
-    const updated = { ...current, ...patch, updatedAt: new Date() };
-    this.listings.set(id, updated);
-    return updated;
+  async updateListingDraft(input: Parameters<ListingRepository['updateListingDraft']>[0]) {
+    const current = this.listings.get(input.id);
+    if (!current || current.ownerId !== input.ownerId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    if (current.status !== 'draft') {
+      return { ok: false as const, reason: 'invalid_state' as const, currentStatus: current.status };
+    }
+    if (current.version !== input.expectedVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+
+    const updated = {
+      ...current,
+      category: input.category,
+      draft: input.draft,
+      version: current.version + 1,
+      updatedAt: new Date(),
+    };
+    this.listings.set(input.id, updated);
+    return { ok: true as const, listing: updated };
   }
 }

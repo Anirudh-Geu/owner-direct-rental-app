@@ -586,11 +586,10 @@ export type OwnerListingDto = z.infer<typeof OwnerListingDtoSchema>;
 export const AdminListingDtoSchema = OwnerListingDtoSchema.extend({
   automatedCheckSummary: z
     .object({
-      latestRunId: z.string().optional(),
-      riskScore: z.number().min(0).max(100),
-      flags: z.array(z.string()),
+      status: z.literal('not_run'),
     })
-    .strict(),
+    .strict()
+    .optional(),
 });
 export type AdminListingDto = z.infer<typeof AdminListingDtoSchema>;
 

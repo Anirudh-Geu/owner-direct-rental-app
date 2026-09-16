@@ -62,7 +62,7 @@ describe('Phase 3A listing contracts', () => {
       cost: { baseRentRupees: 15000, depositRupees: 15000, currency: 'INR' },
       trustSignals: {
         selfDeclaredPublisherRole: 'property_owner',
-        phoneVerified: true,
+        phoneVerified: false,
         zeroBrokerageClaimed: true,
       },
       version: 1,

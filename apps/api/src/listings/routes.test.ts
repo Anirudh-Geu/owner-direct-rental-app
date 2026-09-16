@@ -1,13 +1,12 @@
 import { parseEnvironment } from '@rental/config';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { AdminListingDtoSchema, PublicListingDtoSchema } from '@rental/contracts';
 import { createApp } from '../app.js';
 import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
 import { InMemoryListingRepository } from './memoryRepository.js';
 import { getListingModels, toStoredListing } from './mongooseRepository.js';
-import type { StoredListing } from './repository.js';
-import { toPublicListingDto } from './service.js';
 import { Types } from 'mongoose';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -220,6 +219,32 @@ describe('Phase 3A listing draft API', () => {
     expect(stale.body.error.code).toBe('VERSION_CONFLICT');
   });
 
+  it('does not allow two autosaves with the same expected version to both succeed', async () => {
+    const app = createTestApp();
+    const auth = token('111', 'owner');
+    await activatePublisher(app, auth, 'owner');
+    const created = await request(app)
+      .post('/api/v1/listings')
+      .set('Authorization', auth)
+      .send({ category: 'flat', title: 'Original draft' });
+
+    const [first, second] = await Promise.all([
+      request(app)
+        .patch(`/api/v1/listings/${created.body.data.listing.id}`)
+        .set('Authorization', auth)
+        .send({ version: 1, title: 'Concurrent save one' }),
+      request(app)
+        .patch(`/api/v1/listings/${created.body.data.listing.id}`)
+        .set('Authorization', auth)
+        .send({ version: 1, title: 'Concurrent save two' }),
+    ]);
+
+    const statuses = [first.status, second.status].sort();
+    const errorCodes = [first.body.error?.code, second.body.error?.code].filter(Boolean);
+    expect(statuses).toEqual([200, 409]);
+    expect(errorCodes).toEqual(['VERSION_CONFLICT']);
+  });
+
   it('rejects publication/state-transition attempts in Phase 3A', async () => {
     const app = createTestApp();
     const auth = token('108', 'owner');
@@ -277,36 +302,61 @@ describe('Phase 3A listing draft API', () => {
 });
 
 describe('Phase 3A listing persistence helpers', () => {
-  it('keeps exact address out of public DTO shaping', () => {
-    const listing: StoredListing = {
+  it('keeps exact address out of the public DTO boundary without fabricating trust state', () => {
+    const parsed = PublicListingDtoSchema.safeParse({
+      id: 'listing-1',
+      category: 'flat',
+      status: 'draft',
+      title: 'Flat with private address',
+      location: {
+        city: 'Dehradun',
+        locality: 'Prem Nagar',
+        publicLocationLabel: 'Near UPES',
+        address: { addressLine1: 'Private address line' },
+      },
+      cost: { baseRentRupees: 16000, depositRupees: 16000, currency: 'INR' },
+      trustSignals: {
+        selfDeclaredPublisherRole: 'property_owner',
+        phoneVerified: false,
+        zeroBrokerageClaimed: true,
+      },
+      version: 1,
+      updatedAt: new Date('2026-09-16T00:00:00.000Z').toISOString(),
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
+  it('does not allow fake automated-check scores in admin listing DTOs', () => {
+    const parsed = AdminListingDtoSchema.safeParse({
       id: 'listing-1',
       ownerId: 'owner-1',
       category: 'flat',
       publisherRole: 'property_owner',
       status: 'draft',
-      draft: {
-        title: fullEnoughDraft.title,
-        location: fullEnoughDraft.location,
-        cost: fullEnoughDraft.cost,
-        details: fullEnoughDraft.details,
-        policies: {
-          tenantPreference: ['students'],
-          houseRules: ['No brokerage'],
-          familyBachelorPreference: 'family_or_bachelors',
-          parking: 'two_wheeler',
-        },
-        amenities: ['wifi', 'laundry'],
-        zeroBrokerageClaimed: true,
-      },
+      draft: { title: 'Draft' },
+      missingRequiredFields: [],
       version: 1,
-      createdAt: new Date('2026-09-16T00:00:00.000Z'),
-      updatedAt: new Date('2026-09-16T00:00:00.000Z'),
-    };
+      createdAt: new Date('2026-09-16T00:00:00.000Z').toISOString(),
+      updatedAt: new Date('2026-09-16T00:00:00.000Z').toISOString(),
+      automatedCheckSummary: { riskScore: 0, flags: [] },
+    });
 
-    const dto = toPublicListingDto(listing);
-
-    expect(JSON.stringify(dto)).not.toContain('Private address line');
-    expect(dto.location.publicLocationLabel).toBe('Near UPES');
+    expect(parsed.success).toBe(false);
+    expect(
+      AdminListingDtoSchema.parse({
+        id: 'listing-1',
+        ownerId: 'owner-1',
+        category: 'flat',
+        publisherRole: 'property_owner',
+        status: 'draft',
+        draft: { title: 'Draft' },
+        missingRequiredFields: [],
+        version: 1,
+        createdAt: new Date('2026-09-16T00:00:00.000Z').toISOString(),
+        updatedAt: new Date('2026-09-16T00:00:00.000Z').toISOString(),
+      }).automatedCheckSummary,
+    ).toBeUndefined();
   });
 
   it('uses safe Mongoose model caching and normalizes documents', () => {
@@ -333,6 +383,31 @@ describe('Phase 3A listing persistence helpers', () => {
       draft: { title: 'Cached model listing' },
       version: 3,
     });
+  });
+
+  it('defines enum validators on the Phase 3A Mongoose model paths', () => {
+    const models = getListingModels();
+    const propertySchema = models.Property.schema;
+    const unitSchema = models.Unit.schema;
+    const automatedCheckSchema = models.AutomatedCheck.schema;
+    const reviewDecisionSchema = models.ReviewDecision.schema;
+    const auditSchema = models.ListingAuditEvent.schema;
+
+    expect(propertySchema.path('category').options.enum).toContain('pg_hostel_bed');
+    expect(propertySchema.path('publisherRole').options.enum).toEqual([
+      'property_owner',
+      'pg_manager',
+    ]);
+    expect(propertySchema.path('status').options.enum).toContain('draft');
+    expect(propertySchema.path('visibility').options.enum).toContain('private');
+    expect(unitSchema.path('status').options.enum).toContain('available');
+    expect(automatedCheckSchema.path('trigger').options.enum).toContain('submit');
+    expect(automatedCheckSchema.path('result').options.enum).toContain('manual_review');
+    expect(reviewDecisionSchema.path('targetType').options.enum).toContain('property');
+    expect(reviewDecisionSchema.path('decision').options.enum).toContain('hidden');
+    expect(auditSchema.path('action').options.enum).toContain('draft_autosaved');
+    expect(auditSchema.path('fromStatus').options.enum).toContain('draft');
+    expect(auditSchema.path('toStatus').options.enum).toContain('draft');
   });
 
   it('does not introduce mandatory document fields in listing contracts or routes', () => {

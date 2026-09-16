@@ -46,7 +46,7 @@ Phase 3A implementation note:
 
 - Phase 3A is private engineering foundation only. It supports private listing draft create/read/list/autosave and required-field matrix reads. It does not expose media upload, automated checks, publication, public search, map search, public listing detail, or moderation decisions.
 - Listing draft create/autosave derives `ownerId`, `publisherRole`, `status`, declaration state, trust fields, and price calculations server-side. Clients cannot set those fields through mass assignment.
-- Phase 3A accepts only private `draft` persistence. Requests that attempt to move a draft to `live`, review, or any non-draft state return `STATE_CONFLICT`.
+- Phase 3A accepts only private `draft` persistence. Autosave persistence is conditional on listing ID, owner ID, `draft` status, and the expected `version` in one atomic repository update. Requests that attempt to move a draft to `live`, review, or any non-draft state return `STATE_CONFLICT`; stale versions return `VERSION_CONFLICT`.
 
 ## 2. Public and Session APIs
 
@@ -114,7 +114,7 @@ Phase 3A categories are `pg_hostel_bed`, `shared_room`, `independent_room`, `stu
 
 `OwnerListingDto` includes owner/internal draft data, `version`, timestamps, current `draft` status, derived `publisherRole`, and `missingRequiredFields: { key, labelKey }[]`. Missing required fields are informational for draft autosave and become authoritative submission blockers in a later publication endpoint.
 
-`PublicListingDto`, `OwnerListingDto`, and `AdminListingDto` are separate DTO boundaries. Public DTO shaping excludes private/exact address fields and is not exposed through a public endpoint in Phase 3A.
+`PublicListingDto`, `OwnerListingDto`, and `AdminListingDto` are separate DTO boundaries. Public DTO shaping excludes private/exact address fields and is not exposed through a public endpoint in Phase 3A. Phase 3A does not expose a runtime public mapper and must not manufacture `phoneVerified` trust state. Admin DTOs may omit automated-check summary while no check has run; they must not invent `riskScore: 0` or empty flags as a fake result.
 
 The active Phase 3A required-field matrix is `phase3a-v1`. It includes backend-enforced rules for all approved categories and deliberately excludes ownership, identity, Aadhaar, registry, electricity bill, tax receipt, lease, authorization, and property-control document fields.
 

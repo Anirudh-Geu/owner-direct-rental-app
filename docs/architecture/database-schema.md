@@ -14,6 +14,7 @@ Owner-Direct Rental Marketplace
 - First-release property posting uses phone-verified self-declaration. There is no mandatory or hidden ownership, identity, property-control, Aadhaar, registry, electricity bill, tax receipt, lease, management, or authorization document upload collection.
 - "OwnerDirect" is only a temporary internal codename. Brand names, package identifiers, domains, emails, support contacts, emergency contacts, moderator identities, and budget thresholds belong in configuration, not hardcoded application constants.
 - Phase 3A implements private listing draft persistence only. It does not implement media upload, automated checks, moderation decisions, publication, public search, map search, contact, visits, or public listing detail.
+- Phase 3A draft autosave must be persisted with one atomic conditional update on listing ID, owner ID, `draft` status, and expected `version`; the version increments only when that conditional update succeeds.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -238,7 +239,7 @@ Indexes:
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields.
 
 ### 3.6 `publisherDeclarations`
 

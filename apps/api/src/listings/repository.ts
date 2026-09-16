@@ -23,6 +23,20 @@ export interface StoredListing {
 
 export type ListingPatchData = Omit<ListingDraftUpdateRequest, 'version' | 'targetStatus'>;
 
+export type ListingDraftUpdateFailureReason =
+  | 'not_found_or_forbidden'
+  | 'invalid_state'
+  | 'version_conflict';
+
+export type ListingDraftUpdateResult =
+  | { ok: true; listing: StoredListing }
+  | {
+      ok: false;
+      reason: ListingDraftUpdateFailureReason;
+      currentVersion?: number;
+      currentStatus?: ListingState;
+    };
+
 export interface ListingRepository {
   createListing(
     input: Omit<StoredListing, 'id' | 'createdAt' | 'updatedAt'>,
@@ -30,8 +44,11 @@ export interface ListingRepository {
   findListingById(id: string): Promise<StoredListing | null>;
   findListingByCreateIdempotencyKey(ownerId: string, key: string): Promise<StoredListing | null>;
   listListingsForOwner(ownerId: string): Promise<StoredListing[]>;
-  updateListingDraft(
-    id: string,
-    patch: { draft: ListingDraftData; category: ListingCategory; version: number },
-  ): Promise<StoredListing>;
+  updateListingDraft(input: {
+    id: string;
+    ownerId: string;
+    expectedVersion: number;
+    draft: ListingDraftData;
+    category: ListingCategory;
+  }): Promise<ListingDraftUpdateResult>;
 }

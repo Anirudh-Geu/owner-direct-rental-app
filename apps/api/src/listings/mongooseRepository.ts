@@ -1,5 +1,11 @@
 import mongoose, { Schema, Types, model, type Model } from 'mongoose';
-import type { ListingCategory, ListingState, PublisherRole } from '@rental/contracts';
+import {
+  listingCategories,
+  listingStates,
+  type ListingCategory,
+  type ListingState,
+  type PublisherRole,
+} from '@rental/contracts';
 import type { ListingDraftData, ListingRepository, StoredListing } from './repository.js';
 
 interface PropertyDocument {
@@ -107,15 +113,43 @@ const pointSchema = new Schema(
   { _id: false },
 );
 
+const publisherRoles = ['property_owner', 'pg_manager'] as const;
+const visibilityValues = ['private', 'public_approx_area'] as const;
+const unitStatuses = ['draft', 'available', 'occupied', 'paused'] as const;
+const automatedCheckTriggers = ['submit', 'edit', 'renew', 'report', 'scheduled'] as const;
+const automatedCheckResults = [
+  'passed_publish',
+  'manual_review',
+  'changes_required',
+  'rejected',
+] as const;
+const reviewTargetTypes = ['property', 'media', 'report', 'appeal', 'user'] as const;
+const reviewDecisions = [
+  'approved',
+  'changes_required',
+  'rejected',
+  'hidden',
+  'suspended',
+  'restored',
+  'upheld',
+  'overturned',
+] as const;
+const auditActions = [
+  'draft_created',
+  'draft_autosaved',
+  'state_transition_requested',
+  'state_transition_rejected',
+] as const;
+
 const propertySchema = new Schema<PropertyDocument>(
   {
     ownerId: { type: String, required: true, index: true },
     managerIds: { type: [String], default: [] },
-    category: { type: String, required: true, index: true },
-    publisherRole: { type: String, required: true },
-    status: { type: String, required: true, index: true },
+    category: { type: String, enum: listingCategories, required: true, index: true },
+    publisherRole: { type: String, enum: publisherRoles, required: true },
+    status: { type: String, enum: listingStates, required: true, index: true },
     draft: { type: Schema.Types.Mixed, required: true },
-    visibility: { type: String, required: true, default: 'private' },
+    visibility: { type: String, enum: visibilityValues, required: true, default: 'private' },
     version: { type: Number, required: true, min: 1 },
     createIdempotencyKey: String,
     location: {
@@ -137,7 +171,7 @@ const unitSchema = new Schema<UnitDocument>(
   {
     propertyId: { type: String, required: true, index: true },
     ownerId: { type: String, required: true, index: true },
-    status: { type: String, required: true, index: true },
+    status: { type: String, enum: unitStatuses, required: true, index: true },
     roomType: String,
     occupancy: Number,
     totalBeds: Number,
@@ -155,7 +189,7 @@ const publisherDeclarationSchema = new Schema<PublisherDeclarationDocument>(
   {
     userId: { type: String, required: true, index: true },
     propertyId: { type: String, required: true, index: true },
-    publisherRole: { type: String, required: true },
+    publisherRole: { type: String, enum: publisherRoles, required: true },
     declarationTextVersion: { type: String, required: true, index: true },
     declarationTextHash: { type: String, required: true },
     declaredNoBrokerage: { type: Boolean, required: true },
@@ -170,8 +204,8 @@ const automatedCheckSchema = new Schema<AutomatedCheckDocument>(
   {
     propertyId: { type: String, required: true, index: true },
     triggeredBy: { type: String, required: true },
-    trigger: { type: String, required: true },
-    result: { type: String, required: true, index: true },
+    trigger: { type: String, enum: automatedCheckTriggers, required: true },
+    result: { type: String, enum: automatedCheckResults, required: true, index: true },
     riskScore: { type: Number, required: true, min: 0, max: 100 },
     flags: { type: [String], default: [] },
     notes: { type: [String], default: [] },
@@ -184,10 +218,10 @@ automatedCheckSchema.index({ result: 1, riskScore: -1, createdAt: -1 });
 
 const reviewDecisionSchema = new Schema<ReviewDecisionDocument>(
   {
-    targetType: { type: String, required: true, index: true },
+    targetType: { type: String, enum: reviewTargetTypes, required: true, index: true },
     targetId: { type: String, required: true, index: true },
     reviewerId: { type: String, required: true, index: true },
-    decision: { type: String, required: true, index: true },
+    decision: { type: String, enum: reviewDecisions, required: true, index: true },
     standardizedReason: { type: String, required: true },
     notes: String,
     linkedDecisionId: String,
@@ -204,9 +238,9 @@ const listingAuditEventSchema = new Schema<ListingAuditEventDocument>(
   {
     propertyId: { type: String, required: true, index: true },
     actorId: { type: String, required: true, index: true },
-    action: { type: String, required: true, index: true },
-    fromStatus: String,
-    toStatus: String,
+    action: { type: String, enum: auditActions, required: true, index: true },
+    fromStatus: { type: String, enum: listingStates },
+    toStatus: { type: String, enum: listingStates },
     version: { type: Number, required: true },
     correlationId: String,
     createdAt: { type: Date, required: true, default: Date.now },
@@ -277,31 +311,59 @@ export class MongooseListingRepository implements ListingRepository {
     return records.map(toStoredListing);
   }
 
-  async updateListingDraft(
-    id: string,
-    patch: Parameters<ListingRepository['updateListingDraft']>[1],
-  ) {
-    if (!Types.ObjectId.isValid(id)) throw new Error('Listing not found');
-    const record = await this.models.Property.findByIdAndUpdate(
-      id,
+  async updateListingDraft(input: Parameters<ListingRepository['updateListingDraft']>[0]) {
+    if (!Types.ObjectId.isValid(input.id)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+
+    const record = await this.models.Property.findOneAndUpdate(
       {
-        category: patch.category,
-        draft: patch.draft,
-        location: locationIndexFields(patch.draft),
-        version: patch.version,
+        _id: input.id,
+        ownerId: input.ownerId,
+        status: 'draft',
+        version: input.expectedVersion,
+      },
+      {
+        $set: {
+          category: input.category,
+          draft: input.draft,
+          location: locationIndexFields(input.draft),
+        },
+        $inc: { version: 1 },
       },
       { new: true, runValidators: true },
     ).lean<PropertyDocument | null>();
-    if (!record) throw new Error('Listing not found');
+
+    if (!record) {
+      const current = await this.models.Property.findById(input.id)
+        .select({ ownerId: 1, status: 1, version: 1 })
+        .lean<Pick<PropertyDocument, 'ownerId' | 'status' | 'version'> | null>();
+      if (!current || current.ownerId !== input.ownerId) {
+        return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+      }
+      if (current.status !== 'draft') {
+        return {
+          ok: false as const,
+          reason: 'invalid_state' as const,
+          currentStatus: current.status,
+        };
+      }
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+
     await this.models.ListingAuditEvent.create({
-      propertyId: id,
+      propertyId: input.id,
       actorId: record.ownerId,
       action: 'draft_autosaved',
       fromStatus: record.status,
       toStatus: record.status,
       version: record.version,
     });
-    return toStoredListing(record);
+    return { ok: true as const, listing: toStoredListing(record) };
   }
 }
 

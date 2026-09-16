@@ -1,11 +1,9 @@
 import {
   getMissingListingRequiredFields,
-  type AdminListingDto,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
   type ListingRequiredFieldSource,
   type OwnerListingDto,
-  type PublicListingDto,
   type PublisherRole,
 } from '@rental/contracts';
 import { AppError } from '../errors.js';
@@ -52,12 +50,6 @@ export class ListingService {
 
   async updateDraft(user: AuthenticatedUser, listingId: string, input: ListingDraftUpdateRequest) {
     const current = await this.getOwnedListing(user, listingId);
-    if (current.status !== 'draft')
-      throw new AppError(
-        409,
-        'STATE_CONFLICT',
-        'Only private draft listings can be autosaved in Phase 3A',
-      );
     if (input.targetStatus && input.targetStatus !== 'draft') {
       throw new AppError(
         409,
@@ -65,24 +57,16 @@ export class ListingService {
         'Phase 3A does not expose publication or review transitions',
       );
     }
-    if (input.version !== current.version) {
-      throw new AppError(
-        409,
-        'VERSION_CONFLICT',
-        'Listing draft has changed since this version was loaded',
-        {
-          expectedVersion: current.version,
-          receivedVersion: input.version,
-        },
-      );
-    }
 
-    const updated = await this.repository.updateListingDraft(current.id, {
+    const result = await this.repository.updateListingDraft({
+      id: current.id,
+      ownerId: user.id,
+      expectedVersion: input.version,
       category: input.category ?? current.category,
       draft: mergeDraftData(current.draft, toPatchData(input)),
-      version: current.version + 1,
     });
-    return toOwnerListingDto(updated);
+    if (!result.ok) throw updateFailureToError(result, input.version);
+    return toOwnerListingDto(result.listing);
   }
 
   private async getOwnedListing(user: AuthenticatedUser, listingId: string) {
@@ -104,43 +88,6 @@ export const toOwnerListingDto = (listing: StoredListing): OwnerListingDto => ({
   version: listing.version,
   createdAt: listing.createdAt.toISOString(),
   updatedAt: listing.updatedAt.toISOString(),
-});
-
-export const toPublicListingDto = (listing: StoredListing): PublicListingDto => ({
-  id: listing.id,
-  category: listing.category,
-  status: listing.status,
-  ...(listing.draft.title ? { title: listing.draft.title } : {}),
-  location: {
-    ...(listing.draft.location?.address?.city ? { city: listing.draft.location.address.city } : {}),
-    ...(listing.draft.location?.address?.locality
-      ? { locality: listing.draft.location.address.locality }
-      : {}),
-    ...(listing.draft.location?.publicLocationLabel
-      ? { publicLocationLabel: listing.draft.location.publicLocationLabel }
-      : {}),
-  },
-  cost: {
-    ...(listing.draft.cost?.baseRentRupees !== undefined
-      ? { baseRentRupees: listing.draft.cost.baseRentRupees }
-      : {}),
-    ...(listing.draft.cost?.depositRupees !== undefined
-      ? { depositRupees: listing.draft.cost.depositRupees }
-      : {}),
-    currency: 'INR',
-  },
-  trustSignals: {
-    selfDeclaredPublisherRole: listing.publisherRole,
-    phoneVerified: true,
-    zeroBrokerageClaimed: listing.draft.zeroBrokerageClaimed === true,
-  },
-  version: listing.version,
-  updatedAt: listing.updatedAt.toISOString(),
-});
-
-export const toAdminListingDto = (listing: StoredListing): AdminListingDto => ({
-  ...toOwnerListingDto(listing),
-  automatedCheckSummary: { riskScore: 0, flags: [] },
 });
 
 const publisherRoleFromActiveRole = (user: AuthenticatedUser): PublisherRole => {
@@ -202,3 +149,29 @@ const toRequiredFieldSource = (listing: StoredListing): ListingRequiredFieldSour
 
 export const getPublisherRoleForTest = (activeRole: AuthenticatedUser['activeRole']) =>
   activeRole === 'pg_manager' ? ('pg_manager' as const) : ('property_owner' as const);
+
+const updateFailureToError = (
+  failure: Exclude<Awaited<ReturnType<ListingRepository['updateListingDraft']>>, { ok: true }>,
+  receivedVersion: number,
+) => {
+  if (failure.reason === 'not_found_or_forbidden') {
+    return new AppError(404, 'NOT_FOUND', 'Listing was not found');
+  }
+  if (failure.reason === 'invalid_state') {
+    return new AppError(
+      409,
+      'STATE_CONFLICT',
+      'Only private draft listings can be autosaved in Phase 3A',
+      failure.currentStatus ? { currentStatus: failure.currentStatus } : undefined,
+    );
+  }
+  return new AppError(
+    409,
+    'VERSION_CONFLICT',
+    'Listing draft has changed since this version was loaded',
+    {
+      ...(failure.currentVersion !== undefined ? { expectedVersion: failure.currentVersion } : {}),
+      receivedVersion,
+    },
+  );
+};
