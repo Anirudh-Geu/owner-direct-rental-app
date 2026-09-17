@@ -15,6 +15,7 @@ Owner-Direct Rental Marketplace
 - "OwnerDirect" is only a temporary internal codename. Brand names, package identifiers, domains, emails, support contacts, emergency contacts, moderator identities, and budget thresholds belong in configuration, not hardcoded application constants.
 - Phase 3A implements private listing draft persistence only. It does not implement media upload, automated checks, moderation decisions, publication, public search, map search, contact, visits, or public listing detail.
 - Phase 3A draft autosave must be persisted with one atomic conditional update on listing ID, owner ID, `draft` status, and expected `version`; the version increments only when that conditional update succeeds.
+- Phase 3C implements private listing submission from `draft` through deterministic automated checks to `live` or `manual_review`. It stores no fabricated risk scores and performs no AI, OCR, computer-vision, or external moderation checks.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -193,8 +194,6 @@ Indexes:
   },
   automatedChecks: {
     latestRunId?: ObjectId,
-    riskScore: number,
-    flags: string[],
     passedRequiredFields: boolean,
     passedPhotoValidation: boolean,
     passedDuplicateSpamChecks: boolean,
@@ -217,6 +216,8 @@ Indexes:
   },
   version: number,
   createIdempotencyKey?: string,
+  declarationId?: ObjectId,
+  latestAutomatedCheckRunId?: ObjectId | string,
   submittedAt?: Date,
   liveAt?: Date,
   expiresAt?: Date,
@@ -235,7 +236,7 @@ Indexes:
 - `{ ownerId: 1, status: 1, updatedAt: -1 }`
 - Unique sparse `{ ownerId: 1, createIdempotencyKey: 1 }`
 - `{ _id: 1, ownerId: 1, version: 1 }`
-- `{ "automatedChecks.riskScore": -1, status: 1 }`
+- `{ latestAutomatedCheckRunId: 1 }` sparse
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
@@ -253,7 +254,9 @@ Records the self-declaration required before posting.
   publisherRole: "property_owner" | "pg_manager",
   declarationTextVersion: string,
   declarationTextHash: string,
+  declaredAge18: boolean,
   declaredNoBrokerage: boolean,
+  termsVersion: string,
   acceptedAt: Date,
   ipHash?: string,
   deviceHash?: string
@@ -267,30 +270,65 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 ```ts
 {
   _id: ObjectId,
+  runId: string,
   propertyId: ObjectId,
   triggeredBy: ObjectId | "system",
   trigger: "submit" | "edit" | "renew" | "report" | "scheduled",
-  result: "passed_publish" | "manual_review" | "changes_required" | "rejected",
-  riskScore: number,
-  signals: {
-    repeatedBrokerReports?: boolean,
-    manyUnrelatedPropertiesOrCities?: boolean,
-    duplicateAddress?: boolean,
-    duplicatePhotos?: boolean,
-    duplicateDescription?: boolean,
-    brokerageLanguage?: boolean,
-    phoneNumberInImages?: boolean,
-    suspiciousDeviceGraph?: boolean,
-    advancePaymentDemand?: boolean,
-    frequentDeleteRepost?: boolean,
-    prohibitedContent?: boolean
-  },
-  notes: string[],
+  result: "passed_publish" | "manual_review" | "changes_required",
+  reasonCodes: string[],
+  evidence: object,
+  messages: string[],
   createdAt: Date
 }
 ```
 
-Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, riskScore: -1, createdAt: -1 }`, `{ "signals.brokerageLanguage": 1 }`, `{ "signals.phoneNumberInImages": 1 }`
+Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`
+
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented.
+
+### 3.7.1 `listingSubmissionIdempotencyKeys`
+
+Durable idempotency records for `POST /api/v1/listings/:id/submit`.
+
+```ts
+{
+  _id: ObjectId,
+  key: string,
+  ownerId: ObjectId | string,
+  listingId: ObjectId | string,
+  requestFingerprint: string,
+  status: "in_progress" | "stored",
+  result?: object,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, updatedAt: -1 }`
+
+The request fingerprint covers owner, listing, endpoint, method, and the accepted declaration request. Same-key replays with the same fingerprint return the stored result; same-key reuse with a different fingerprint returns `IDEMPOTENCY_CONFLICT`.
+
+### 3.7.2 `listingFingerprintGuards`
+
+Normalized duplicate-signal guard records. Sensitive address comparison material is hashed; raw exact address values are not stored here.
+
+```ts
+{
+  _id: ObjectId,
+  listingId: ObjectId | string,
+  ownerId: ObjectId | string,
+  category: ListingCategory,
+  normalizedAddressHash: string,
+  contentFingerprintHash: string,
+  unitFingerprintHash: string,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, `{ normalizedAddressHash: 1, contentFingerprintHash: 1, unitFingerprintHash: 1 }`
+
+The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions to manual review rather than exposing exact address data or permanently blocking legitimate units.
 
 ### 3.8 `propertyVersions`
 

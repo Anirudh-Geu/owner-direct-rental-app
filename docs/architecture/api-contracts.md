@@ -146,9 +146,33 @@ Owner media DTOs include safe transformed thumbnail/display URLs, dimensions, by
 
 Cloudinary delivery URLs use image transformations for thumbnail/display sizes with automatic quality and format. Cloudinary strips almost all embedded metadata from transformed image delivery by default when transformations are applied; this phase does not claim original upload metadata is stripped at rest.
 
-### 5.3 Future Phase 3+ Listing, Units, and Media API
+### 5.3 Phase 3C Private Listing Submission API
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A or Phase 3B:
+Implemented under `/api/v1` for authenticated users whose active role is `owner` or `pg_manager`.
+
+| Method | Path                    | Auth                                  | Request                                                                                                    | Response                                  |
+| ------ | ----------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| POST   | `/listings/:id/submit`  | Owning owner/PG manager, age declared | `Idempotency-Key` header plus `{ version, declarationAccepted: true, declarationTextVersion, termsAccepted: true }` | `{ submission: ListingSubmissionResult }` |
+
+Submission additionally requires a phone-verified authenticated session, active owner/PG-manager role, listing ownership, private `draft` state, optimistic listing `version`, current `LISTING_DECLARATION_VERSION`, current terms acceptance, complete backend-required fields for the category, zero-brokerage claim, and required ready guided listing photos.
+
+The server derives or verifies user ID, phone verification, active role, publisher role, listing ownership, declaration timestamps, declaration text hash, declaration/terms versions, and hashed IP/device metadata. Clients cannot submit actor IDs, phone-verification status, ownership status, publisher trust fields, check decisions, state transitions, fingerprints, or audit values.
+
+`ListingSubmissionResult` contains `listingId`, resulting `status`, `version`, `manualReviewRequired`, safe `reasonCodes`, owner-facing `messages`, `checkRunId`, `submittedAt`, and `updatedAt`. It must not expose exact/private address fields, fingerprint material, internal check evidence, hashed IP/device values, private moderation notes, provider secrets, or admin-only fields.
+
+Supported Phase 3C transitions are:
+
+- `draft -> automated_check -> live` for deterministic low-risk submissions.
+- `draft -> automated_check -> manual_review` for suspicious or uncertain deterministic results.
+- Validation failures remain `draft` and return `VALIDATION_FAILED` with safe reason codes.
+
+Stable errors include `AUTH_REQUIRED`, `FORBIDDEN`, `AGE_DECLARATION_REQUIRED`, `NOT_FOUND`, `VALIDATION_FAILED`, `VERSION_CONFLICT`, `STATE_CONFLICT`, and `IDEMPOTENCY_CONFLICT`. Cross-owner access remains `404 NOT_FOUND`. Replaying the same `Idempotency-Key` and identical request replays the stored result. Reusing a key for a different request returns `409 IDEMPOTENCY_CONFLICT`.
+
+The built-in automated-check provider is deterministic and replaceable. Current real checks cover required-field completeness, required ready guided-photo coverage, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/fraud wording, prohibited document/evidence wording, contact information in listing text, implausible numeric values, category/detail inconsistencies, and basic ready-photo metadata such as tiny or extreme-aspect images. Phase 3C does not run AI moderation, OCR, computer vision, perceptual hashing, external content moderation, external ownership verification, or any fabricated risk/moderation score.
+
+### 5.4 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, or Phase 3C:
 
 | Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
 | ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -157,7 +181,6 @@ The following contracts remain planned for later Phase 3 work and are not implem
 | GET    | `/properties/:id/owner`                        | Owner/PG manager       | none                                                                                                        | `{ property: OwnerPropertyDto }`            |
 | PATCH  | `/properties/:id`                              | Owner/PG manager       | draft/edit patch plus `version`                                                                             | `{ property, reviewRequired }`              |
 | DELETE | `/properties/:id`                              | Owner/admin            | confirmation                                                                                                | `{ removed: true }`                         |
-| POST   | `/properties/:id/submit`                       | Owner/PG manager       | `{ publisherRole, declarationAccepted: true, declarationTextVersion, zeroBrokerageClaimed: true, version }` | `{ property, declaration, automatedCheck }` |
 | GET    | `/properties/:id/automated-checks/latest`      | Owner/PG manager/admin | none                                                                                                        | `{ automatedCheck }`                        |
 | POST   | `/admin/properties/:id/automated-checks/retry` | Moderator/admin        | `{ reason }`                                                                                                | `{ automatedCheck, property }`              |
 | POST   | `/properties/:id/pause`                        | Owner/PG manager       | reason                                                                                                      | `{ property }`                              |

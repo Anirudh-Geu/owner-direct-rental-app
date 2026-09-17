@@ -98,6 +98,8 @@ Low-risk listings may publish immediately after phone verification, backend requ
 - Advance-payment demands in chat.
 - Frequent listing deletion and reposting.
 
+Phase 3C implementation note: the current automated listing checks are deterministic backend rules only. They cover required-field completeness, guided-photo readiness, normalized duplicate signals, repeated submissions, prohibited/brokerage/contact/document-evidence text patterns, implausible numeric values, category/detail inconsistencies, and basic ready-photo metadata. They do not run AI moderation, OCR, computer vision, perceptual hashing, third-party moderation, ownership verification, or fabricated confidence/risk scores.
+
 ## Safety Warning
 
 Show this warning on property details, chat, and visit screens:

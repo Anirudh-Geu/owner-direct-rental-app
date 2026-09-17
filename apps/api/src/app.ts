@@ -66,7 +66,7 @@ export const createApp = (
       }),
   );
   router.use(createAuthRouter(auth, sessions));
-  router.use(createListingRouter(auth, sessions, listingRepository));
+  router.use(createListingRouter(env, auth, sessions, listingRepository, mediaRepository));
   router.use(
     createMediaRouter(env, auth, sessions, listingRepository, mediaRepository, mediaProvider),
   );

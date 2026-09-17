@@ -94,6 +94,8 @@ Exit criteria:
 - No first-release route, screen, storage purpose, or admin queue accepts mandatory ownership, identity, property-control, Aadhaar, lease, registry, bill, tax, or authorization documents.
 - Material edit and harmless availability update rules are tested.
 
+Phase 3C status note: private backend submission now captures the phone-verified publisher declaration, enforces required fields/photos/current declaration/idempotency/version/ownership, runs deterministic automated checks, and transitions low-risk drafts to `live` or suspicious drafts to `manual_review`. Remaining Phase 3 work still includes the mobile listing wizard, admin review queue and decisions, owner operations, material edit review rules, and public discovery integration.
+
 ## Phase 4 Discovery, Search, Map, Favorites, Saved Searches
 
 Dependencies: Phase 3 approved listings.

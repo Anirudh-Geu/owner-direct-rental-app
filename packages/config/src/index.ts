@@ -33,6 +33,7 @@ export const environmentSchema = z
     LEGAL_TERMS_VERSION: z.string().min(1).default('terms-2026-09-05-draft'),
     LEGAL_PRIVACY_VERSION: z.string().min(1).default('privacy-2026-09-05-draft'),
     LEGAL_AGE_VERSION: z.string().min(1).default('age-2026-09-05-draft'),
+    LISTING_DECLARATION_VERSION: z.string().min(1).default('listing-declaration-2026-09-17'),
     ACCOUNT_DELETION_RETENTION_DAYS: z.coerce.number().int().min(1).max(30).default(30),
     OTP_WINDOW_MS: z.coerce.number().positive().default(600000),
     OTP_RESEND_COOLDOWN_MS: z.coerce.number().positive().default(30000),

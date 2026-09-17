@@ -5,12 +5,15 @@ import {
   ListingCategorySchema,
   ListingDraftCreateRequestSchema,
   ListingDraftUpdateRequestSchema,
+  PublisherDeclarationAcceptanceRequestSchema,
   getListingRequiredFieldMatrix,
 } from '@rental/contracts';
+import type { Environment } from '@rental/config';
 import type { AuthenticationProvider } from '../auth/provider.js';
 import type { SessionService } from '../auth/sessionService.js';
 import { AppError } from '../errors.js';
 import { authenticate, requireAgeDeclaration, requirePermission } from '../middleware/auth.js';
+import type { MediaRepository } from '../media/repository.js';
 import type { ListingRepository } from './repository.js';
 import { ListingService } from './service.js';
 
@@ -22,12 +25,14 @@ const listingRateLimit = rateLimit({
 });
 
 export const createListingRouter = (
+  env: Environment,
   provider: AuthenticationProvider,
   sessions: SessionService,
   repository: ListingRepository,
+  mediaRepository: MediaRepository,
 ) => {
   const router = Router();
-  const service = new ListingService(repository);
+  const service = new ListingService(repository, mediaRepository, env);
   const auth = authenticate(provider, sessions);
   const publisherGate = [
     auth,
@@ -85,6 +90,35 @@ export const createListingRouter = (
         const input = ListingDraftUpdateRequestSchema.parse(req.body);
         const listing = await service.updateDraft(req.user!, routeParam(req.params.id), input);
         res.json({ ok: true, data: { listing }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/listings/:id/submit',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const input = PublisherDeclarationAcceptanceRequestSchema.parse(req.body);
+        const idempotencyKey = IdempotencyKeySchema.parse(req.header('idempotency-key'));
+        const deviceId = req.header('x-device-id');
+        const context = {
+          ...(req.ip ? { ipAddress: req.ip } : {}),
+          ...(deviceId ? { deviceId } : {}),
+          correlationId: req.correlationId,
+        };
+        const result = await service.submitDraft(
+          req.user!,
+          routeParam(req.params.id),
+          input,
+          idempotencyKey,
+          context,
+        );
+        res.json({ ok: true, data: { submission: result }, meta: { correlationId: req.correlationId } });
       } catch (error) {
         next(error);
       }
