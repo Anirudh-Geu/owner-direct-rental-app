@@ -323,6 +323,7 @@ Private draft listing photos for the Phase 3B media pipeline. The implemented ro
   width: number,
   height: number,
   guidedLabel?: "exterior" | "room" | "bathroom" | "kitchen" | "common_area" | "cover" | "other",
+  slot: number, // internal quota slot, never exposed in media DTOs
   sortOrder: number,
   status: "ready" | "delete_pending" | "deleted" | "rejected",
   version: number,
@@ -334,9 +335,53 @@ Private draft listing photos for the Phase 3B media pipeline. The implemented ro
 }
 ```
 
-Indexes: `{ listingId: 1, sortOrder: 1, status: 1 }`, `{ ownerId: 1, createdAt: -1 }`, unique `{ provider: 1, providerAssetId: 1 }`, unique `{ provider: 1, publicId: 1 }`, `{ status: 1, updatedAt: -1 }`, `{ listingId: 1, ownerId: 1, orderVersion: 1 }`
+Indexes: `{ listingId: 1, sortOrder: 1, status: 1 }`, `{ ownerId: 1, createdAt: -1 }`, unique `{ provider: 1, providerAssetId: 1 }`, unique `{ provider: 1, publicId: 1 }`, unique active partial `{ listingId: 1, ownerId: 1, slot: 1 }`, unique active partial `{ listingId: 1, ownerId: 1, sortOrder: 1 }`, `{ status: 1, updatedAt: -1 }`, `{ listingId: 1, ownerId: 1, orderVersion: 1 }`
 
 Phase 3B uses optimistic order concurrency through `orderVersion`. Provider asset/public ID uniqueness prevents attaching the same Cloudinary asset twice, including across idempotent completion retries.
+
+### 3.10.1 `mediaListingStates`
+
+Per-listing private media guard state. This collection is used by the MongoDB repository to enforce the configured maximum active photo count atomically and to keep media order versions durable even when a listing has no active media.
+
+```ts
+{
+  _id: ObjectId,
+  listingId: ObjectId | string,
+  ownerId: ObjectId | string,
+  activeCount: number,
+  orderVersion: number,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ listingId: 1, ownerId: 1 }`
+
+### 3.10.2 `mediaDeleteIdempotencyKeys`
+
+Durable idempotency records for private draft media deletion requests.
+
+```ts
+{
+  _id: ObjectId,
+  key: string,
+  ownerId: ObjectId | string,
+  listingId: ObjectId | string,
+  mediaId: ObjectId | string,
+  requestFingerprint: string,
+  status: "in_progress" | "stored",
+  result?: {
+    status: number,
+    ok: boolean,
+    data?: { removed: true },
+    error?: { code: string, message: string, details?: unknown }
+  },
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, mediaId: 1, updatedAt: -1 }`
 
 ### 3.11 `favorites`
 

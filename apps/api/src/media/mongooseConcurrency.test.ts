@@ -1,0 +1,339 @@
+import { parseEnvironment } from '@rental/config';
+import mongoose from 'mongoose';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../app.js';
+import { DevelopmentAuthenticationProvider } from '../auth/development.js';
+import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
+import { InMemoryListingRepository } from '../listings/memoryRepository.js';
+import { FakeMediaProvider } from './fakeProvider.js';
+import { getMediaModels, MongooseMediaRepository } from './mongooseRepository.js';
+
+const env = parseEnvironment({
+  APP_ENV: 'test',
+  APP_NAME: 'Mongo Media Test',
+  MONGODB_URI: 'mongodb://unused',
+  CORS_ORIGINS: 'http://localhost',
+  AUTH_PROVIDER: 'development',
+  DEV_AUTH_ENABLED: 'true',
+  LOG_LEVEL: 'fatal',
+  RATE_LIMIT_WINDOW_MS: '60000',
+  RATE_LIMIT_MAX: '500',
+  OTP_PHONE_MAX_PER_WINDOW: '10',
+  OTP_DEVICE_MAX_PER_WINDOW: '10',
+  OTP_IP_MAX_PER_WINDOW: '10',
+  OTP_RESEND_COOLDOWN_MS: '1',
+  CLOUDINARY_UPLOAD_FOLDER: 'test-media',
+  CLOUDINARY_SIGNATURE_TTL_SECONDS: '300',
+  MEDIA_MAX_BYTES: '1000',
+  MEDIA_MAX_PHOTOS_PER_LISTING: '2',
+});
+
+let replSet: MongoMemoryReplSet | undefined;
+
+const createMongoMediaTestApp = () => {
+  const listingRepository = new InMemoryListingRepository();
+  const provider = new FakeMediaProvider({
+    ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
+    maxBytes: env.MEDIA_MAX_BYTES,
+  });
+  return {
+    app: createApp(
+      env,
+      new DevelopmentAuthenticationProvider('test', true),
+      new InMemoryAuthRepository(),
+      listingRepository,
+      new MongooseMediaRepository(),
+      provider,
+    ),
+    provider,
+  };
+};
+
+const token = (id: string) => `Bearer dev:${id}:owner:+1555999${id.padStart(4, '0')}`;
+
+const activateOwner = async (
+  app: ReturnType<typeof createMongoMediaTestApp>['app'],
+  auth: string,
+) => {
+  await request(app)
+    .post('/api/v1/session')
+    .set('Authorization', auth)
+    .send({
+      activeRole: 'owner',
+      device: { deviceId: `mongo-media-${auth.slice(-6)}`, platform: 'android' },
+    });
+  await request(app)
+    .post('/api/v1/me/age-declaration')
+    .set('Authorization', auth)
+    .send({ confirmed18: true, consentVersion: 'age-v1' });
+};
+
+const createDraft = async (
+  app: ReturnType<typeof createMongoMediaTestApp>['app'],
+  auth: string,
+) => {
+  const created = await request(app)
+    .post('/api/v1/listings')
+    .set('Authorization', auth)
+    .send({ category: 'flat', title: 'Mongo photo draft' });
+  expect(created.status).toBe(201);
+  return created.body.data.listing as { id: string };
+};
+
+const signPhoto = async (
+  app: ReturnType<typeof createMongoMediaTestApp>['app'],
+  auth: string,
+  listingId: string,
+) => {
+  const signed = await request(app)
+    .post(`/api/v1/listings/${listingId}/media/sign`)
+    .set('Authorization', auth)
+    .send({ fileName: 'room.jpg', mimeType: 'image/jpeg', sizeBytes: 900 });
+  expect(signed.status).toBe(200);
+  return signed.body.data.upload as {
+    publicId: string;
+    params: { timestamp: number; signature: string };
+  };
+};
+
+const completionBodyForUpload = (
+  provider: FakeMediaProvider,
+  upload: Awaited<ReturnType<typeof signPhoto>>,
+) => {
+  const version = 123;
+  provider.seedResource({
+    publicId: upload.publicId,
+    version,
+    format: 'jpg',
+    mimeType: 'image/jpeg',
+    bytes: 900,
+    width: 1200,
+    height: 800,
+  });
+  return {
+    publicId: upload.publicId,
+    version,
+    signature: provider.uploadResponseSignature(upload.publicId, version),
+    signedUploadTimestamp: upload.params.timestamp,
+    signedUploadSignature: upload.params.signature,
+    resourceType: 'image',
+    format: 'jpg',
+    mimeType: 'image/jpeg',
+    bytes: 900,
+    width: 1200,
+    height: 800,
+  };
+};
+
+const completeNewPhoto = async (
+  context: ReturnType<typeof createMongoMediaTestApp>,
+  auth: string,
+  listingId: string,
+) => {
+  const upload = await signPhoto(context.app, auth, listingId);
+  return request(context.app)
+    .post(`/api/v1/listings/${listingId}/media/complete`)
+    .set('Authorization', auth)
+    .send(completionBodyForUpload(context.provider, upload));
+};
+
+beforeAll(async () => {
+  const binaryCacheDir = join(process.cwd(), '.tmp', 'mongodb-binaries');
+  await mkdir(binaryCacheDir, { recursive: true });
+  process.env.MONGOMS_DOWNLOAD_DIR = binaryCacheDir;
+  process.env.MONGOMS_PREFER_GLOBAL_PATH = 'false';
+  replSet = await MongoMemoryReplSet.create({
+    replSet: { count: 1, storageEngine: 'wiredTiger' },
+  });
+  await mongoose.connect(replSet.getUri('media-concurrency'));
+  const models = getMediaModels();
+  await Promise.all([
+    models.MediaAsset.syncIndexes(),
+    models.MediaListingState.syncIndexes(),
+    models.MediaDeleteIdempotency.syncIndexes(),
+  ]);
+}, 300_000);
+
+beforeEach(async () => {
+  const models = getMediaModels();
+  await Promise.all([
+    models.MediaAsset.deleteMany({}),
+    models.MediaListingState.deleteMany({}),
+    models.MediaDeleteIdempotency.deleteMany({}),
+  ]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await replSet?.stop();
+});
+
+describe('Phase 3B Mongo-backed media concurrency', () => {
+  it('does not exceed the photo limit under parallel completions', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('701');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const bodies = await Promise.all(
+      Array.from({ length: 5 }, async () =>
+        completionBodyForUpload(context.provider, await signPhoto(context.app, auth, draft.id)),
+      ),
+    );
+
+    const responses = await Promise.all(
+      bodies.map((body) =>
+        request(context.app)
+          .post(`/api/v1/listings/${draft.id}/media/complete`)
+          .set('Authorization', auth)
+          .send(body),
+      ),
+    );
+    const list = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+
+    expect(responses.filter((response) => response.status === 201)).toHaveLength(2);
+    expect(responses.filter((response) => response.status === 400)).toHaveLength(3);
+    expect(list.body.data.results).toHaveLength(2);
+  });
+
+  it('returns one canonical media record for parallel completion of the same provider asset', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('702');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const upload = await signPhoto(context.app, auth, draft.id);
+    const body = completionBodyForUpload(context.provider, upload);
+
+    const [first, second] = await Promise.all([
+      request(context.app)
+        .post(`/api/v1/listings/${draft.id}/media/complete`)
+        .set('Authorization', auth)
+        .send(body),
+      request(context.app)
+        .post(`/api/v1/listings/${draft.id}/media/complete`)
+        .set('Authorization', auth)
+        .send(body),
+    ]);
+
+    expect([first.status, second.status]).toEqual([201, 201]);
+    expect(second.body.data.media.id).toBe(first.body.data.media.id);
+  });
+
+  it('keeps sort orders unique and deterministic after deletion followed by upload', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('703');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const first = await completeNewPhoto(context, auth, draft.id);
+    await completeNewPhoto(context, auth, draft.id);
+
+    const deleted = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${first.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-sort-703')
+      .send({ reason: 'owner removed photo' });
+    const replacement = await completeNewPhoto(context, auth, draft.id);
+    const list = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+
+    expect(deleted.status).toBe(200);
+    expect(replacement.status).toBe(201);
+    expect(list.body.data.results.map((media: { sortOrder: number }) => media.sortOrder)).toEqual([
+      0, 1,
+    ]);
+  });
+
+  it('rejects stale reorder versions after create and delete mutations', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('704');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const first = await completeNewPhoto(context, auth, draft.id);
+    const initialList = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+    const second = await completeNewPhoto(context, auth, draft.id);
+
+    const staleAfterCreate = await request(context.app)
+      .patch(`/api/v1/listings/${draft.id}/media/order`)
+      .set('Authorization', auth)
+      .send({
+        version: initialList.body.data.orderVersion,
+        orderedMediaIds: [first.body.data.media.id],
+      });
+    const currentList = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+    await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${second.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-stale-704')
+      .send({ reason: 'owner removed photo' });
+    const staleAfterDelete = await request(context.app)
+      .patch(`/api/v1/listings/${draft.id}/media/order`)
+      .set('Authorization', auth)
+      .send({
+        version: currentList.body.data.orderVersion,
+        orderedMediaIds: [first.body.data.media.id, second.body.data.media.id],
+      });
+
+    expect(staleAfterCreate.status).toBe(409);
+    expect(staleAfterCreate.body.error.code).toBe('VERSION_CONFLICT');
+    expect(staleAfterDelete.status).toBe(409);
+    expect(staleAfterDelete.body.error.code).toBe('VERSION_CONFLICT');
+  });
+
+  it('replays stored delete idempotency results without repeating provider deletion', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('705');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+
+    const firstDelete = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-replay-705')
+      .send({ reason: 'owner removed photo' });
+    const replay = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-replay-705')
+      .send({ reason: 'owner removed photo' });
+
+    expect(firstDelete.status).toBe(200);
+    expect(replay.status).toBe(200);
+    expect(replay.body.data).toEqual(firstDelete.body.data);
+    expect(context.provider.deletedPublicIds).toHaveLength(1);
+  });
+
+  it('rejects idempotency key reuse for a different delete request', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('706');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const first = await completeNewPhoto(context, auth, draft.id);
+    const second = await completeNewPhoto(context, auth, draft.id);
+
+    const deleted = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${first.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-conflict-706')
+      .send({ reason: 'owner removed photo' });
+    const conflict = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${second.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-conflict-706')
+      .send({ reason: 'owner removed photo' });
+
+    expect(deleted.status).toBe(200);
+    expect(conflict.status).toBe(409);
+    expect(conflict.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+  });
+});

@@ -1,4 +1,5 @@
 import type {
+  ErrorCode,
   GuidedPhotoLabel,
   ListingPhotoFormat,
   ListingPhotoMimeType,
@@ -36,7 +37,8 @@ export type MediaCreateInput = Omit<
 >;
 
 export type CreateMediaResult =
-  { ok: true; asset: StoredMediaAsset } | { ok: false; reason: 'max_photos_exceeded' };
+  | { ok: true; asset: StoredMediaAsset }
+  | { ok: false; reason: 'max_photos_exceeded' | 'provider_asset_conflict' };
 
 export type ReorderMediaResult =
   | { ok: true; assets: StoredMediaAsset[]; orderVersion: number }
@@ -46,12 +48,26 @@ export type DeleteMarkResult =
   | { ok: true; asset: StoredMediaAsset; alreadyDeleted: boolean }
   | { ok: false; reason: 'not_found_or_forbidden' };
 
+export interface DeleteIdempotencyStoredResult {
+  status: number;
+  ok: boolean;
+  data?: { removed: true };
+  error?: { code: ErrorCode; message: string; details?: unknown };
+}
+
+export type DeleteIdempotencyBeginResult =
+  | { action: 'start' }
+  | { action: 'replay'; result: DeleteIdempotencyStoredResult }
+  | { action: 'conflict' }
+  | { action: 'in_progress' };
+
 export interface MediaRepository {
   findByProviderPublicId(
     provider: MediaProviderName,
     publicId: string,
   ): Promise<StoredMediaAsset | null>;
   listActiveForListing(listingId: string, ownerId: string): Promise<StoredMediaAsset[]>;
+  getListingOrderVersion(listingId: string, ownerId: string): Promise<number>;
   createCompletedAsset(input: MediaCreateInput, maxPhotos: number): Promise<CreateMediaResult>;
   reorderListingMedia(input: {
     listingId: string;
@@ -60,8 +76,20 @@ export interface MediaRepository {
     expectedVersion: number;
   }): Promise<ReorderMediaResult>;
   markDeletePending(mediaId: string, ownerId: string, listingId: string): Promise<DeleteMarkResult>;
-  markDeleted(mediaId: string, ownerId: string): Promise<StoredMediaAsset>;
+  markDeleted(mediaId: string, ownerId: string, listingId: string): Promise<StoredMediaAsset>;
   markDeleteFailed(mediaId: string, ownerId: string, reason: string): Promise<StoredMediaAsset>;
+  beginDeleteIdempotency(input: {
+    key: string;
+    ownerId: string;
+    listingId: string;
+    mediaId: string;
+    requestFingerprint: string;
+  }): Promise<DeleteIdempotencyBeginResult>;
+  finishDeleteIdempotency(input: {
+    key: string;
+    ownerId: string;
+    result: DeleteIdempotencyStoredResult;
+  }): Promise<void>;
 }
 
 export const activeMediaStatuses = ['ready', 'delete_pending'] as const;

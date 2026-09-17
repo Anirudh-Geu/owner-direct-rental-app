@@ -439,20 +439,20 @@ describe('Phase 3B private listing media API', () => {
       .set('Idempotency-Key', 'delete-media-314')
       .send({ reason: 'owner removed photo' });
     context.provider.failDeletes = false;
+    const replayedFailure = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-media-314')
+      .send({ reason: 'owner removed photo' });
     const retry = await request(context.app)
       .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
       .set('Authorization', auth)
-      .set('Idempotency-Key', 'delete-media-314')
-      .send({ reason: 'owner removed photo' });
-    const secondRetry = await request(context.app)
-      .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
-      .set('Authorization', auth)
-      .set('Idempotency-Key', 'delete-media-314')
+      .set('Idempotency-Key', 'delete-media-314-retry')
       .send({ reason: 'owner removed photo' });
 
     expect(failed.status).toBe(503);
+    expect(replayedFailure.status).toBe(503);
     expect(retry.status).toBe(200);
-    expect(secondRetry.status).toBe(200);
     expect(context.provider.deletedPublicIds).toHaveLength(1);
   });
 
@@ -510,6 +510,7 @@ describe('Phase 3B media persistence helpers', () => {
       width: 1200,
       height: 800,
       guidedLabel: 'room',
+      slot: 0,
       sortOrder: 0,
       status: 'ready',
       version: 1,

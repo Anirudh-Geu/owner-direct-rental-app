@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
+  DeleteListingMediaRequest,
   CompleteListingPhotoUploadRequest,
   MediaProvider,
   OwnerMediaDto,
@@ -77,6 +78,9 @@ export class MediaService {
       this.env.MEDIA_MAX_PHOTOS_PER_LISTING,
     );
     if (!result.ok) {
+      if (result.reason === 'provider_asset_conflict') {
+        throw new AppError(400, 'UPLOAD_REJECTED', 'Uploaded asset is already attached');
+      }
       throw new AppError(400, 'UPLOAD_REJECTED', 'Maximum photos per listing exceeded');
     }
     return this.toOwnerMediaDto(result.asset);
@@ -84,10 +88,13 @@ export class MediaService {
 
   async listOwnedMedia(user: AuthenticatedUser, listingId: string) {
     const listing = await this.requireOwnedDraft(user, listingId);
-    const assets = await this.media.listActiveForListing(listing.id, user.id);
+    const [assets, orderVersion] = await Promise.all([
+      this.media.listActiveForListing(listing.id, user.id),
+      this.media.getListingOrderVersion(listing.id, user.id),
+    ]);
     return {
       results: assets.map((asset) => this.toOwnerMediaDto(asset)),
-      orderVersion: currentOrderVersion(assets),
+      orderVersion,
     };
   }
 
@@ -125,23 +132,102 @@ export class MediaService {
     };
   }
 
-  async deleteMedia(user: AuthenticatedUser, listingId: string, mediaId: string) {
+  async deleteMedia(
+    user: AuthenticatedUser,
+    listingId: string,
+    mediaId: string,
+    input: DeleteListingMediaRequest,
+    idempotencyKey: string,
+  ) {
     const listing = await this.requireOwnedDraft(user, listingId);
+    const fingerprint = deleteRequestFingerprint({
+      ownerId: user.id,
+      listingId: listing.id,
+      mediaId,
+      body: input,
+    });
+    const idempotency = await this.media.beginDeleteIdempotency({
+      key: idempotencyKey,
+      ownerId: user.id,
+      listingId: listing.id,
+      mediaId,
+      requestFingerprint: fingerprint,
+    });
+    if (idempotency.action === 'conflict') {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'Idempotency-Key was already used for a different media deletion request',
+      );
+    }
+    if (idempotency.action === 'in_progress') {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'A media deletion with this Idempotency-Key is already in progress',
+      );
+    }
+    if (idempotency.action === 'replay') {
+      if (idempotency.result.ok && idempotency.result.data) return idempotency.result.data;
+      const stored = idempotency.result.error;
+      throw new AppError(
+        idempotency.result.status,
+        stored?.code ?? 'INTERNAL_ERROR',
+        stored?.message ?? 'Stored idempotent media deletion failed',
+        stored?.details,
+      );
+    }
+
+    const storeAndThrow = async (error: AppError): Promise<never> => {
+      await this.media.finishDeleteIdempotency({
+        key: idempotencyKey,
+        ownerId: user.id,
+        result: {
+          status: error.status,
+          ok: false,
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.details === undefined ? {} : { details: error.details }),
+          },
+        },
+      });
+      throw error;
+    };
+
     const pending = await this.media.markDeletePending(mediaId, user.id, listing.id);
-    if (!pending.ok) throw new AppError(404, 'NOT_FOUND', 'Media was not found');
-    if (pending.alreadyDeleted) return { removed: true };
+    if (!pending.ok) {
+      return storeAndThrow(new AppError(404, 'NOT_FOUND', 'Media was not found'));
+    }
+    if (pending.alreadyDeleted) {
+      const result = { removed: true as const };
+      await this.media.finishDeleteIdempotency({
+        key: idempotencyKey,
+        ownerId: user.id,
+        result: { status: 200, ok: true, data: result },
+      });
+      return result;
+    }
 
     try {
       await this.provider.deletePhoto(pending.asset.publicId);
-      await this.media.markDeleted(mediaId, user.id);
-      return { removed: true };
+      await this.media.markDeleted(mediaId, user.id, listing.id);
+      const result = { removed: true as const };
+      await this.media.finishDeleteIdempotency({
+        key: idempotencyKey,
+        ownerId: user.id,
+        result: { status: 200, ok: true, data: result },
+      });
+      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Provider deletion failed';
       await this.media.markDeleteFailed(mediaId, user.id, message);
-      throw new AppError(
-        503,
-        'UPLOAD_REJECTED',
-        'Media deletion is pending because the provider is temporarily unavailable',
+      await storeAndThrow(
+        new AppError(
+          503,
+          'UPLOAD_REJECTED',
+          'Media deletion is pending because the provider is temporarily unavailable',
+        ),
       );
     }
   }
@@ -243,8 +329,34 @@ export class MediaService {
   }
 }
 
-const currentOrderVersion = (assets: StoredMediaAsset[]) =>
-  Math.max(1, ...assets.map((asset) => asset.orderVersion));
+const deleteRequestFingerprint = (input: {
+  ownerId: string;
+  listingId: string;
+  mediaId: string;
+  body: DeleteListingMediaRequest;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'DELETE',
+        ownerId: input.ownerId,
+        listingId: input.listingId,
+        mediaId: input.mediaId,
+        body: input.body,
+      }),
+    )
+    .digest('hex');
+
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
 
 const normalizeFolder = (folder: string) =>
   folder

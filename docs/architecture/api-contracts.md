@@ -136,7 +136,11 @@ Signed uploads are generated server-side and scoped to a configured Cloudinary u
 
 Allowed listing media is photo-only: `image/jpeg`, `image/png`, `image/webp`, and `image/avif`, with matching formats `jpg`, `jpeg`, `png`, `webp`, and `avif`. Video, PDF, SVG, and arbitrary documents are rejected. Byte sizes must be positive integers within `MEDIA_MAX_BYTES`; width and height must be positive bounded integers. Guided labels are `exterior`, `room`, `bathroom`, `kitchen`, `common_area`, `cover`, and `other`.
 
-Upload completion verifies the original signed-upload parameters and TTL, verifies the Cloudinary upload response signature, inspects the remote resource through the media provider before trusting metadata, requires `resource_type=image`, validates public-ID folder scope, rejects mismatched/oversized/unsupported assets, prevents duplicate provider assets, and enforces `MEDIA_MAX_PHOTOS_PER_LISTING`.
+Upload completion verifies the original signed-upload parameters and TTL, verifies the Cloudinary upload response signature, inspects the remote resource through the media provider before trusting metadata, requires `resource_type=image`, validates public-ID folder scope, rejects mismatched/oversized/unsupported assets, prevents duplicate provider assets, and enforces `MEDIA_MAX_PHOTOS_PER_LISTING` through MongoDB guard state and unique active media slots. Concurrent completion of the same provider asset returns the same canonical media record only when it belongs to the same owner and listing; conflicting provider assets are rejected without exposing database details.
+
+Create, reorder, and successful delete operations mutate the private listing media `orderVersion`. Stale reorder requests after upload completion or deletion return `VERSION_CONFLICT`.
+
+DELETE stores durable idempotency records keyed by `Idempotency-Key` and a request fingerprint covering owner, listing, media ID, and request body. Replaying the same key/request returns the stored result. Reusing a key for a different deletion request returns `IDEMPOTENCY_CONFLICT`.
 
 Owner media DTOs include safe transformed thumbnail/display URLs, dimensions, byte count, MIME type, format, guided label, sort order, status, version, and timestamps. Owner/public/admin media DTO boundaries remain separate. Public media DTOs are contract-only in Phase 3B and no public media endpoint is exposed. DTOs never include API secrets, internal moderation notes, provider private responses, or private storage metadata.
 

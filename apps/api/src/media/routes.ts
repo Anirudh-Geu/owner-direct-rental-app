@@ -127,11 +127,13 @@ export const createMediaRouter = (
           throw new AppError(400, 'VALIDATION_FAILED', 'Idempotency-Key is required');
         }
         IdempotencyKeySchema.parse(idempotencyKey);
-        DeleteListingMediaRequestSchema.parse(req.body ?? {});
+        const input = DeleteListingMediaRequestSchema.parse(req.body ?? {});
         const result = await service.deleteMedia(
           req.user!,
           routeParam(req.params.id),
           routeParam(req.params.mediaId),
+          input,
+          idempotencyKey,
         );
         res.json({ ok: true, data: result, meta: { correlationId: req.correlationId } });
       } catch (error) {
