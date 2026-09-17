@@ -8,7 +8,7 @@ const csv = z
     v
       .split(',')
       .map((x) => x.trim())
-      .filter(Boolean)
+      .filter(Boolean),
   );
 
 export const environmentSchema = z
@@ -17,7 +17,12 @@ export const environmentSchema = z
     APP_NAME: z.string().min(1),
     API_PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     MONGODB_URI: z.string().min(1),
-    CORS_ORIGINS: z.string().transform((v) => v.split(',').map((x) => x.trim()).filter(Boolean)),
+    CORS_ORIGINS: z.string().transform((v) =>
+      v
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+    ),
     AUTH_PROVIDER: z.enum(['firebase', 'development']),
     DEV_AUTH_ENABLED: booleanString.default(false),
     FIREBASE_PROJECT_ID: z.string().optional(),
@@ -37,19 +42,52 @@ export const environmentSchema = z
     OTP_LOCKOUT_MS: z.coerce.number().positive().default(900000),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().positive().default(60000),
-    RATE_LIMIT_MAX: z.coerce.number().positive().default(100)
+    RATE_LIMIT_MAX: z.coerce.number().positive().default(100),
+    CLOUDINARY_CLOUD_NAME: z.string().optional(),
+    CLOUDINARY_API_KEY: z.string().optional(),
+    CLOUDINARY_API_SECRET: z.string().optional(),
+    CLOUDINARY_UPLOAD_FOLDER: z.string().trim().min(1).default('rental-marketplace'),
+    CLOUDINARY_SIGNATURE_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+    MEDIA_MAX_BYTES: z.coerce.number().int().min(1).max(20_000_000).default(8_000_000),
+    MEDIA_MAX_PHOTOS_PER_LISTING: z.coerce.number().int().min(1).max(40).default(12),
   })
   .superRefine((v, ctx) => {
     if (v.APP_ENV === 'production' && (v.AUTH_PROVIDER === 'development' || v.DEV_AUTH_ENABLED)) {
-      ctx.addIssue({ code: 'custom', message: 'Development authentication is forbidden in production', path: ['AUTH_PROVIDER'] });
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Development authentication is forbidden in production',
+        path: ['AUTH_PROVIDER'],
+      });
     }
-    if (v.AUTH_PROVIDER === 'firebase' && (!v.FIREBASE_PROJECT_ID || !v.FIREBASE_CLIENT_EMAIL || !v.FIREBASE_PRIVATE_KEY)) {
-      ctx.addIssue({ code: 'custom', message: 'Firebase credentials are required', path: ['FIREBASE_PROJECT_ID'] });
+    if (
+      v.AUTH_PROVIDER === 'firebase' &&
+      (!v.FIREBASE_PROJECT_ID || !v.FIREBASE_CLIENT_EMAIL || !v.FIREBASE_PRIVATE_KEY)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Firebase credentials are required',
+        path: ['FIREBASE_PROJECT_ID'],
+      });
     }
     if (v.APP_ENV === 'production' && !v.PHONE_HASH_PEPPER) {
-      ctx.addIssue({ code: 'custom', message: 'PHONE_HASH_PEPPER is required in production', path: ['PHONE_HASH_PEPPER'] });
+      ctx.addIssue({
+        code: 'custom',
+        message: 'PHONE_HASH_PEPPER is required in production',
+        path: ['PHONE_HASH_PEPPER'],
+      });
+    }
+    if (
+      (v.APP_ENV === 'production' || v.APP_ENV === 'staging') &&
+      (!v.CLOUDINARY_CLOUD_NAME || !v.CLOUDINARY_API_KEY || !v.CLOUDINARY_API_SECRET)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Cloudinary configuration is required in staging and production',
+        path: ['CLOUDINARY_CLOUD_NAME'],
+      });
     }
   });
 
 export type Environment = z.infer<typeof environmentSchema>;
-export const parseEnvironment = (input: NodeJS.ProcessEnv): Environment => environmentSchema.parse(input);
+export const parseEnvironment = (input: NodeJS.ProcessEnv): Environment =>
+  environmentSchema.parse(input);

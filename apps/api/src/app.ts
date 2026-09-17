@@ -16,12 +16,22 @@ import { createAuthRouter } from './auth/routes.js';
 import type { ListingRepository } from './listings/repository.js';
 import { InMemoryListingRepository } from './listings/memoryRepository.js';
 import { createListingRouter } from './listings/routes.js';
+import type { MediaProvider } from '@rental/contracts';
+import type { MediaRepository } from './media/repository.js';
+import { InMemoryMediaRepository } from './media/memoryRepository.js';
+import { FakeMediaProvider } from './media/fakeProvider.js';
+import { createMediaRouter } from './media/routes.js';
 
 export const createApp = (
   env: Environment,
   auth: AuthenticationProvider,
   repository: AuthRepository = new InMemoryAuthRepository(),
   listingRepository: ListingRepository = new InMemoryListingRepository(),
+  mediaRepository: MediaRepository = new InMemoryMediaRepository(),
+  mediaProvider: MediaProvider = new FakeMediaProvider({
+    ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
+    maxBytes: env.MEDIA_MAX_BYTES,
+  }),
 ) => {
   const app = express();
   const sessions = new SessionService(repository, env);
@@ -57,6 +67,9 @@ export const createApp = (
   );
   router.use(createAuthRouter(auth, sessions));
   router.use(createListingRouter(auth, sessions, listingRepository));
+  router.use(
+    createMediaRouter(env, auth, sessions, listingRepository, mediaRepository, mediaProvider),
+  );
   app.use('/api/v1', router);
   app.use(notFound, errorHandler);
   return app;

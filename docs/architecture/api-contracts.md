@@ -118,9 +118,37 @@ Phase 3A categories are `pg_hostel_bed`, `shared_room`, `independent_room`, `stu
 
 The active Phase 3A required-field matrix is `phase3a-v1`. It includes backend-enforced rules for all approved categories and deliberately excludes ownership, identity, Aadhaar, registry, electricity bill, tax receipt, lease, authorization, and property-control document fields.
 
-### 5.2 Future Phase 3+ Listing, Units, and Media API
+### 5.2 Phase 3B Private Draft Media API
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A:
+Implemented under `/api/v1` for authenticated users whose active role is `owner` or `pg_manager`. Phase 3B is private media infrastructure only. It does not expose public media, public listing detail/search, listing publication, automated checks, manual moderation UI, mobile listing wizard, video, document upload, payments, chat, contact, or visits.
+
+| Method | Path                           | Auth                                  | Request                                                                        | Response                                     |
+| ------ | ------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------ | -------------------------------------------- |
+| POST   | `/listings/:id/media/sign`     | Owning owner/PG manager, age declared | `{ fileName, mimeType, sizeBytes, guidedLabel? }`                              | `{ upload: SignedListingPhotoUpload }`       |
+| POST   | `/listings/:id/media/complete` | Owning owner/PG manager, age declared | Cloudinary completion metadata plus original signed-upload timestamp/signature | `{ media: OwnerMediaDto }`                   |
+| GET    | `/listings/:id/media`          | Owning owner/PG manager, age declared | none                                                                           | `{ results: OwnerMediaDto[], orderVersion }` |
+| PATCH  | `/listings/:id/media/order`    | Owning owner/PG manager, age declared | `{ version, orderedMediaIds }`                                                 | `{ results: OwnerMediaDto[], orderVersion }` |
+| DELETE | `/listings/:id/media/:mediaId` | Owning owner/PG manager, age declared | `Idempotency-Key` header required; optional `{ reason }` body                  | `{ removed: true }`                          |
+
+Phase 3B media routes enforce `listing:manage`, active publisher role, age declaration, server-side listing ownership, and private `draft` state. Cross-owner access returns 404. Non-draft listing media changes return `STATE_CONFLICT`.
+
+Signed uploads are generated server-side and scoped to a configured Cloudinary upload folder and server-generated public ID under the listing. Clients cannot choose arbitrary folders, transformations, resource types, overwrite targets, owner IDs, listing state, or trusted provider metadata. `CLOUDINARY_API_SECRET` is never returned to clients.
+
+Allowed listing media is photo-only: `image/jpeg`, `image/png`, `image/webp`, and `image/avif`, with matching formats `jpg`, `jpeg`, `png`, `webp`, and `avif`. Video, PDF, SVG, and arbitrary documents are rejected. Byte sizes must be positive integers within `MEDIA_MAX_BYTES`; width and height must be positive bounded integers. Guided labels are `exterior`, `room`, `bathroom`, `kitchen`, `common_area`, `cover`, and `other`.
+
+Upload completion verifies the original signed-upload parameters and TTL, verifies the Cloudinary upload response signature, inspects the remote resource through the media provider before trusting metadata, requires `resource_type=image`, validates public-ID folder scope, rejects mismatched/oversized/unsupported assets, prevents duplicate provider assets, and enforces `MEDIA_MAX_PHOTOS_PER_LISTING` through MongoDB guard state and unique active media slots. Concurrent completion of the same provider asset returns the same canonical media record only when it belongs to the same owner and listing; conflicting provider assets are rejected without exposing database details.
+
+Create, reorder, and successful delete operations mutate the private listing media `orderVersion`. Stale reorder requests after upload completion or deletion return `VERSION_CONFLICT`.
+
+DELETE stores durable idempotency records keyed by `Idempotency-Key` and a request fingerprint covering owner, listing, media ID, and request body. Replaying the same key/request after success returns the stored result without repeating provider deletion. Reusing a key for a different deletion request returns `IDEMPOTENCY_CONFLICT`. In-progress delete records carry a short lease so abandoned work can be reclaimed; transient provider or Mongo finalization failures mark the same request retryable instead of permanently storing a failure result.
+
+Owner media DTOs include safe transformed thumbnail/display URLs, dimensions, byte count, MIME type, format, guided label, sort order, status, version, and timestamps. Owner/public/admin media DTO boundaries remain separate. Public media DTOs are contract-only in Phase 3B and no public media endpoint is exposed. DTOs never include API secrets, internal moderation notes, provider private responses, or private storage metadata.
+
+Cloudinary delivery URLs use image transformations for thumbnail/display sizes with automatic quality and format. Cloudinary strips almost all embedded metadata from transformed image delivery by default when transformations are applied; this phase does not claim original upload metadata is stripped at rest.
+
+### 5.3 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A or Phase 3B:
 
 | Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
 | ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -139,9 +167,6 @@ The following contracts remain planned for later Phase 3 work and are not implem
 | POST   | `/properties/:id/units`                        | Owner/PG manager       | unit payload                                                                                                | `{ unit }`                                  |
 | PATCH  | `/properties/:id/units/:unitId`                | Owner/PG manager       | unit patch plus version                                                                                     | `{ unit }`                                  |
 | DELETE | `/properties/:id/units/:unitId`                | Owner/PG manager       | none                                                                                                        | `{ removed: true }`                         |
-| POST   | `/media/sign`                                  | User                   | `{ purpose, fileName, mimeType, sizeBytes, propertyId? }`                                                   | `{ uploadUrl, fields, mediaId, expiresAt }` |
-| POST   | `/media/:id/complete`                          | User                   | provider completion metadata                                                                                | `{ media }`                                 |
-| DELETE | `/media/:id`                                   | Owner/admin            | reason                                                                                                      | `{ removed: true }`                         |
 | POST   | `/media/:id/report`                            | User                   | report category/details                                                                                     | `{ report }`                                |
 
 Public listing media contracts shall reject video upload in the first public release. The schema and media provider may remain video-ready for future releases, but no public mobile screen or endpoint flow should expose listing video.

@@ -593,6 +593,187 @@ export const AdminListingDtoSchema = OwnerListingDtoSchema.extend({
 });
 export type AdminListingDto = z.infer<typeof AdminListingDtoSchema>;
 
+export const guidedPhotoLabels = [
+  'exterior',
+  'room',
+  'bathroom',
+  'kitchen',
+  'common_area',
+  'cover',
+  'other',
+] as const;
+export const GuidedPhotoLabelSchema = z.enum(guidedPhotoLabels);
+export type GuidedPhotoLabel = z.infer<typeof GuidedPhotoLabelSchema>;
+
+export const approvedListingPhotoMimeTypes = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/avif',
+] as const;
+export const ListingPhotoMimeTypeSchema = z.enum(approvedListingPhotoMimeTypes);
+export type ListingPhotoMimeType = z.infer<typeof ListingPhotoMimeTypeSchema>;
+
+export const approvedListingPhotoFormats = ['jpg', 'jpeg', 'png', 'webp', 'avif'] as const;
+export const ListingPhotoFormatSchema = z.enum(approvedListingPhotoFormats);
+export type ListingPhotoFormat = z.infer<typeof ListingPhotoFormatSchema>;
+
+export const MediaProviderSchema = z.enum(['cloudinary', 'memory']);
+export type MediaProviderName = z.infer<typeof MediaProviderSchema>;
+
+export const MediaAssetStatusSchema = z.enum(['ready', 'delete_pending', 'deleted', 'rejected']);
+export type MediaAssetStatus = z.infer<typeof MediaAssetStatusSchema>;
+
+const boundedMediaFilename = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .refine(
+    (value) =>
+      ![...value].some((character) => {
+        const code = character.charCodeAt(0);
+        return code < 32 || '<>:"|?*'.includes(character);
+      }),
+    'File name contains unsupported characters',
+  );
+
+const positiveDimension = z.number().int().positive().max(20_000);
+const mediaByteSize = z.number().int().positive().max(20_000_000);
+
+export const SignedListingPhotoUploadRequestSchema = z
+  .object({
+    fileName: boundedMediaFilename,
+    mimeType: ListingPhotoMimeTypeSchema,
+    sizeBytes: mediaByteSize,
+    guidedLabel: GuidedPhotoLabelSchema.optional(),
+  })
+  .strict();
+export type SignedListingPhotoUploadRequest = z.infer<typeof SignedListingPhotoUploadRequestSchema>;
+
+export const SignedListingPhotoUploadResponseSchema = z
+  .object({
+    uploadUrl: z.string().url(),
+    provider: MediaProviderSchema,
+    publicId: z.string().min(1).max(240),
+    resourceType: z.literal('image'),
+    expiresAt: z.string().datetime(),
+    maxBytes: mediaByteSize,
+    allowedMimeTypes: z.array(ListingPhotoMimeTypeSchema),
+    params: z
+      .object({
+        apiKey: z.string().min(1),
+        timestamp: z.number().int().positive(),
+        signature: z.string().min(20).max(256),
+        publicId: z.string().min(1).max(240),
+        overwrite: z.literal(false),
+        uniqueFilename: z.literal(false),
+        useFilename: z.literal(false),
+      })
+      .strict(),
+  })
+  .strict();
+export type SignedListingPhotoUploadResponse = z.infer<
+  typeof SignedListingPhotoUploadResponseSchema
+>;
+
+export const CompleteListingPhotoUploadRequestSchema = z
+  .object({
+    publicId: z.string().min(1).max(240),
+    version: z.number().int().positive(),
+    signature: z.string().min(20).max(256),
+    signedUploadTimestamp: z.number().int().positive(),
+    signedUploadSignature: z.string().min(20).max(256),
+    resourceType: z.literal('image'),
+    format: ListingPhotoFormatSchema,
+    mimeType: ListingPhotoMimeTypeSchema,
+    bytes: mediaByteSize,
+    width: positiveDimension,
+    height: positiveDimension,
+    originalFilename: boundedMediaFilename.optional(),
+    guidedLabel: GuidedPhotoLabelSchema.optional(),
+  })
+  .strict();
+export type CompleteListingPhotoUploadRequest = z.infer<
+  typeof CompleteListingPhotoUploadRequestSchema
+>;
+
+export const OwnerMediaDtoSchema = z
+  .object({
+    id: z.string(),
+    listingId: z.string(),
+    guidedLabel: GuidedPhotoLabelSchema.optional(),
+    sortOrder: z.number().int().min(0),
+    status: MediaAssetStatusSchema,
+    mimeType: ListingPhotoMimeTypeSchema,
+    format: ListingPhotoFormatSchema,
+    bytes: mediaByteSize,
+    width: positiveDimension,
+    height: positiveDimension,
+    urls: z
+      .object({
+        thumbnail: z.string().url(),
+        display: z.string().url(),
+      })
+      .strict(),
+    version: z.number().int().min(1),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type OwnerMediaDto = z.infer<typeof OwnerMediaDtoSchema>;
+
+export const PublicMediaDtoSchema = z
+  .object({
+    id: z.string(),
+    guidedLabel: GuidedPhotoLabelSchema.optional(),
+    sortOrder: z.number().int().min(0),
+    urls: z
+      .object({
+        thumbnail: z.string().url(),
+        display: z.string().url(),
+      })
+      .strict(),
+    width: positiveDimension,
+    height: positiveDimension,
+  })
+  .strict();
+export type PublicMediaDto = z.infer<typeof PublicMediaDtoSchema>;
+
+export const AdminMediaDtoSchema = OwnerMediaDtoSchema.extend({
+  provider: MediaProviderSchema,
+  providerAssetId: z.string().min(1),
+  publicId: z.string().min(1),
+});
+export type AdminMediaDto = z.infer<typeof AdminMediaDtoSchema>;
+
+export const ListingMediaListResponseSchema = z
+  .object({
+    results: z.array(OwnerMediaDtoSchema),
+    orderVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ListingMediaListResponse = z.infer<typeof ListingMediaListResponseSchema>;
+
+export const ReorderListingMediaRequestSchema = z
+  .object({
+    version: z.number().int().min(1),
+    orderedMediaIds: z.array(z.string().min(1)).min(1).max(40),
+  })
+  .strict()
+  .refine((input) => new Set(input.orderedMediaIds).size === input.orderedMediaIds.length, {
+    message: 'orderedMediaIds must be unique',
+    path: ['orderedMediaIds'],
+  });
+export type ReorderListingMediaRequest = z.infer<typeof ReorderListingMediaRequestSchema>;
+
+export const DeleteListingMediaRequestSchema = z
+  .object({
+    reason: z.string().trim().max(160).optional(),
+  })
+  .strict();
+export type DeleteListingMediaRequest = z.infer<typeof DeleteListingMediaRequestSchema>;
+
 export const ListingListMineResponseSchema = z
   .object({
     results: z.array(OwnerListingDtoSchema),
@@ -768,9 +949,30 @@ export interface MapProvider {
 }
 export interface MediaProvider {
   createSignedPhotoUpload(input: {
+    publicId: string;
     mimeType: string;
     sizeBytes: number;
-  }): Promise<{ uploadUrl: string; expiresAt: string }>;
+  }): Promise<SignedListingPhotoUploadResponse>;
+  verifySignedUploadParams(input: {
+    publicId: string;
+    timestamp: number;
+    signature: string;
+  }): boolean;
+  verifyUploadResponse(input: CompleteListingPhotoUploadRequest): boolean;
+  inspectPhoto(publicId: string): Promise<{
+    provider: MediaProviderName;
+    providerAssetId: string;
+    publicId: string;
+    resourceType: 'image';
+    format: ListingPhotoFormat;
+    mimeType: ListingPhotoMimeType;
+    bytes: number;
+    width: number;
+    height: number;
+    version: number;
+  }>;
+  deletePhoto(publicId: string): Promise<void>;
+  buildDeliveryUrls(publicId: string): { thumbnail: string; display: string };
 }
 export interface AnalyticsProvider {
   track(event: {
