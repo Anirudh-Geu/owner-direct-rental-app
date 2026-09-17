@@ -10,6 +10,7 @@ import type {
   DeleteIdempotencyBeginResult,
   DeleteIdempotencyStoredResult,
   MediaCreateInput,
+  MediaListSnapshot,
   MediaRepository,
   ReorderMediaResult,
   StoredMediaAsset,
@@ -57,7 +58,9 @@ interface MediaDeleteIdempotencyDocument {
   listingId: string;
   mediaId: string;
   requestFingerprint: string;
-  status: 'in_progress' | 'stored';
+  status: 'in_progress' | 'retryable' | 'stored';
+  leaseExpiresAt?: Date;
+  lastFailureReason?: string;
   result?: DeleteIdempotencyStoredResult;
   createdAt: Date;
   updatedAt: Date;
@@ -126,7 +129,9 @@ const mediaDeleteIdempotencySchema = new Schema<MediaDeleteIdempotencyDocument>(
     listingId: { type: String, required: true },
     mediaId: { type: String, required: true },
     requestFingerprint: { type: String, required: true },
-    status: { type: String, enum: ['in_progress', 'stored'], required: true },
+    status: { type: String, enum: ['in_progress', 'retryable', 'stored'], required: true },
+    leaseExpiresAt: Date,
+    lastFailureReason: String,
     result: { type: Schema.Types.Mixed },
   },
   { timestamps: true, collection: 'mediaDeleteIdempotencyKeys' },
@@ -134,6 +139,7 @@ const mediaDeleteIdempotencySchema = new Schema<MediaDeleteIdempotencyDocument>(
 
 mediaDeleteIdempotencySchema.index({ key: 1 }, { unique: true });
 mediaDeleteIdempotencySchema.index({ ownerId: 1, listingId: 1, mediaId: 1, updatedAt: -1 });
+mediaDeleteIdempotencySchema.index({ status: 1, leaseExpiresAt: 1 });
 
 export const getMediaModels = () => ({
   MediaAsset:
@@ -149,6 +155,12 @@ export const getMediaModels = () => ({
 
 export class MongooseMediaRepository implements MediaRepository {
   private readonly models = getMediaModels();
+
+  constructor(
+    private readonly faults: {
+      failDeleteFinalizationBeforeIdempotency?: () => boolean;
+    } = {},
+  ) {}
 
   async findByProviderPublicId(provider: StoredMediaAsset['provider'], publicId: string) {
     const record = await this.models.MediaAsset.findOne({
@@ -171,6 +183,30 @@ export class MongooseMediaRepository implements MediaRepository {
 
   async getListingOrderVersion(listingId: string, ownerId: string) {
     return this.currentOrderVersion(listingId, ownerId);
+  }
+
+  async listActiveForListingSnapshot(
+    listingId: string,
+    ownerId: string,
+  ): Promise<MediaListSnapshot> {
+    await this.ensureListingState(listingId, ownerId);
+    return this.withRetryableTransaction(async (session) => {
+      const records = await this.models.MediaAsset.find({
+          listingId,
+          ownerId,
+          status: { $in: ['ready', 'delete_pending'] },
+        })
+        .sort({ sortOrder: 1, createdAt: 1 })
+        .session(session)
+        .lean<MediaAssetDocument[]>();
+      const state = await this.models.MediaListingState.findOne({ listingId, ownerId })
+        .session(session)
+        .lean<Pick<MediaListingStateDocument, 'orderVersion'> | null>();
+      return {
+        assets: records.map(toStoredMediaAsset),
+        orderVersion: state?.orderVersion ?? 1,
+      };
+    });
   }
 
   async createCompletedAsset(
@@ -385,17 +421,95 @@ export class MongooseMediaRepository implements MediaRepository {
     });
   }
 
+  async finalizeDeletedMedia(input: {
+    mediaId: string;
+    ownerId: string;
+    listingId: string;
+    idempotencyKey: string;
+    result: DeleteIdempotencyStoredResult;
+  }) {
+    await this.ensureListingState(input.listingId, input.ownerId);
+    return this.withRetryableTransaction(async (session) => {
+      const current = await this.models.MediaAsset.findOne({
+        _id: input.mediaId,
+        ownerId: input.ownerId,
+        listingId: input.listingId,
+      })
+        .session(session)
+        .lean<MediaAssetDocument | null>();
+      if (!current) throw new Error('Media asset not found');
+
+      let stored = current;
+      if (current.status !== 'deleted') {
+        const state = await this.models.MediaListingState.findOneAndUpdate(
+          { listingId: input.listingId, ownerId: input.ownerId, activeCount: { $gt: 0 } },
+          { $inc: { activeCount: -1, orderVersion: 1 } },
+          { new: true, session },
+        ).lean<MediaListingStateDocument | null>();
+        if (!state) throw new Error('Media listing state not found');
+
+        const now = new Date();
+        const deleted = await this.models.MediaAsset.findOneAndUpdate(
+          {
+            _id: input.mediaId,
+            ownerId: input.ownerId,
+            listingId: input.listingId,
+            status: 'delete_pending',
+          },
+          {
+            $set: {
+              status: 'deleted',
+              deletedAt: now,
+              orderVersion: state.orderVersion,
+            },
+            $unset: { deleteFailureReason: 1 },
+            $inc: { version: 1 },
+          },
+          { new: true, session },
+        ).lean<MediaAssetDocument | null>();
+        if (!deleted) throw new Error('Media asset is not pending deletion');
+
+        const remaining = await this.activeQuery(input.listingId, input.ownerId)
+          .sort({ sortOrder: 1, createdAt: 1 })
+          .session(session)
+          .lean<MediaAssetDocument[]>();
+        await this.compactActiveOrder(remaining, state.orderVersion, session);
+        stored = deleted;
+      }
+
+      if (this.faults.failDeleteFinalizationBeforeIdempotency?.()) {
+        throw new Error('Injected delete finalization fault');
+      }
+
+      const idempotency = await this.models.MediaDeleteIdempotency.updateOne(
+        {
+          key: input.idempotencyKey,
+          ownerId: input.ownerId,
+          listingId: input.listingId,
+          mediaId: input.mediaId,
+        },
+        {
+          $set: { status: 'stored', result: input.result },
+          $unset: { leaseExpiresAt: 1, lastFailureReason: 1 },
+        },
+        { session },
+      );
+      if (idempotency.matchedCount === 0) throw new Error('Idempotency record not found');
+
+      return toStoredMediaAsset(stored);
+    });
+  }
+
   async markDeleteFailed(mediaId: string, ownerId: string, reason: string) {
     const record = await this.models.MediaAsset.findOneAndUpdate(
-      { _id: mediaId, ownerId },
+      { _id: mediaId, ownerId, status: 'delete_pending' },
       {
-        $set: { status: 'delete_pending', deleteFailureReason: reason.slice(0, 200) },
+        $set: { deleteFailureReason: reason.slice(0, 200) },
         $inc: { version: 1 },
       },
       { new: true },
     ).lean<MediaAssetDocument | null>();
-    if (!record) throw new Error('Media asset not found');
-    return toStoredMediaAsset(record);
+    return record ? toStoredMediaAsset(record) : null;
   }
 
   async beginDeleteIdempotency(input: {
@@ -404,11 +518,18 @@ export class MongooseMediaRepository implements MediaRepository {
     listingId: string;
     mediaId: string;
     requestFingerprint: string;
+    now: Date;
+    leaseExpiresAt: Date;
   }): Promise<DeleteIdempotencyBeginResult> {
     try {
       await this.models.MediaDeleteIdempotency.create({
-        ...input,
+        key: input.key,
+        ownerId: input.ownerId,
+        listingId: input.listingId,
+        mediaId: input.mediaId,
+        requestFingerprint: input.requestFingerprint,
         status: 'in_progress',
+        leaseExpiresAt: input.leaseExpiresAt,
       });
       return { action: 'start' };
     } catch (error) {
@@ -430,6 +551,24 @@ export class MongooseMediaRepository implements MediaRepository {
     if (existing.status === 'stored' && existing.result) {
       return { action: 'replay', result: existing.result };
     }
+    if (existing.status === 'retryable' || (existing.leaseExpiresAt ?? input.now) <= input.now) {
+      const reclaimed = await this.models.MediaDeleteIdempotency.findOneAndUpdate(
+        {
+          key: input.key,
+          ownerId: input.ownerId,
+          listingId: input.listingId,
+          mediaId: input.mediaId,
+          requestFingerprint: input.requestFingerprint,
+          $or: [{ status: 'retryable' }, { status: 'in_progress', leaseExpiresAt: { $lte: input.now } }],
+        },
+        {
+          $set: { status: 'in_progress', leaseExpiresAt: input.leaseExpiresAt },
+          $unset: { lastFailureReason: 1 },
+        },
+        { new: true },
+      ).lean<MediaDeleteIdempotencyDocument | null>();
+      return reclaimed ? { action: 'start' } : { action: 'in_progress' };
+    }
     return { action: 'in_progress' };
   }
 
@@ -440,9 +579,25 @@ export class MongooseMediaRepository implements MediaRepository {
   }) {
     const updated = await this.models.MediaDeleteIdempotency.updateOne(
       { key: input.key, ownerId: input.ownerId },
-      { $set: { status: 'stored', result: input.result } },
+      {
+        $set: { status: 'stored', result: input.result },
+        $unset: { leaseExpiresAt: 1, lastFailureReason: 1 },
+      },
     );
     if (updated.matchedCount === 0) throw new Error('Idempotency record not found');
+  }
+
+  async releaseDeleteIdempotency(input: { key: string; ownerId: string; reason: string }) {
+    await this.models.MediaDeleteIdempotency.updateOne(
+      { key: input.key, ownerId: input.ownerId, status: 'in_progress' },
+      {
+        $set: {
+          status: 'retryable',
+          leaseExpiresAt: new Date(0),
+          lastFailureReason: input.reason.slice(0, 200),
+        },
+      },
+    );
   }
 
   private async ensureListingState(listingId: string, ownerId: string) {

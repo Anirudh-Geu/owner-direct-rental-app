@@ -140,7 +140,7 @@ Upload completion verifies the original signed-upload parameters and TTL, verifi
 
 Create, reorder, and successful delete operations mutate the private listing media `orderVersion`. Stale reorder requests after upload completion or deletion return `VERSION_CONFLICT`.
 
-DELETE stores durable idempotency records keyed by `Idempotency-Key` and a request fingerprint covering owner, listing, media ID, and request body. Replaying the same key/request returns the stored result. Reusing a key for a different deletion request returns `IDEMPOTENCY_CONFLICT`.
+DELETE stores durable idempotency records keyed by `Idempotency-Key` and a request fingerprint covering owner, listing, media ID, and request body. Replaying the same key/request after success returns the stored result without repeating provider deletion. Reusing a key for a different deletion request returns `IDEMPOTENCY_CONFLICT`. In-progress delete records carry a short lease so abandoned work can be reclaimed; transient provider or Mongo finalization failures mark the same request retryable instead of permanently storing a failure result.
 
 Owner media DTOs include safe transformed thumbnail/display URLs, dimensions, byte count, MIME type, format, guided label, sort order, status, version, and timestamps. Owner/public/admin media DTO boundaries remain separate. Public media DTOs are contract-only in Phase 3B and no public media endpoint is exposed. DTOs never include API secrets, internal moderation notes, provider private responses, or private storage metadata.
 

@@ -1,6 +1,7 @@
 import { parseEnvironment } from '@rental/config';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import request from 'supertest';
@@ -34,7 +35,9 @@ const env = parseEnvironment({
 
 let replSet: MongoMemoryReplSet | undefined;
 
-const createMongoMediaTestApp = () => {
+const createMongoMediaTestApp = (
+  mediaRepository = new MongooseMediaRepository(),
+) => {
   const listingRepository = new InMemoryListingRepository();
   const provider = new FakeMediaProvider({
     ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
@@ -46,10 +49,11 @@ const createMongoMediaTestApp = () => {
       new DevelopmentAuthenticationProvider('test', true),
       new InMemoryAuthRepository(),
       listingRepository,
-      new MongooseMediaRepository(),
+      mediaRepository,
       provider,
     ),
     provider,
+    mediaRepository,
   };
 };
 
@@ -139,6 +143,54 @@ const completeNewPhoto = async (
     .post(`/api/v1/listings/${listingId}/media/complete`)
     .set('Authorization', auth)
     .send(completionBodyForUpload(context.provider, upload));
+};
+
+const deleteRequestBody = { reason: 'owner removed photo' };
+
+const deleteFingerprintForTest = (input: {
+  ownerId: string;
+  listingId: string;
+  mediaId: string;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'DELETE',
+        ownerId: input.ownerId,
+        listingId: input.listingId,
+        mediaId: input.mediaId,
+        body: deleteRequestBody,
+      }),
+    )
+    .digest('hex');
+
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+const readMediaState = async (listingId: string, ownerId: string) => {
+  const models = getMediaModels();
+  return models.MediaListingState.findOne({ listingId, ownerId }).lean<{
+    activeCount: number;
+    orderVersion: number;
+  } | null>();
+};
+
+const readMediaAsset = async (mediaId: string) => {
+  const models = getMediaModels();
+  return models.MediaAsset.findById(mediaId).lean<{
+    ownerId: string;
+    status: string;
+    sortOrder: number;
+    orderVersion: number;
+  } | null>();
 };
 
 beforeAll(async () => {
@@ -335,5 +387,172 @@ describe('Phase 3B Mongo-backed media concurrency', () => {
     expect(deleted.status).toBe(200);
     expect(conflict.status).toBe(409);
     expect(conflict.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+  });
+
+  it('does not let late delete-failure handling resurrect a deleted asset', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('707');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+    const mediaId = completed.body.data.media.id;
+    const createdAsset = await readMediaAsset(mediaId);
+    expect(createdAsset).not.toBeNull();
+
+    const deleted = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-no-resurrect-707')
+      .send(deleteRequestBody);
+    const lateFailureUpdate = await context.mediaRepository.markDeleteFailed(
+      mediaId,
+      createdAsset!.ownerId,
+      'late idempotency storage failure',
+    );
+    const asset = await readMediaAsset(mediaId);
+    const state = await readMediaState(draft.id, createdAsset!.ownerId);
+
+    expect(deleted.status).toBe(200);
+    expect(lateFailureUpdate).toBeNull();
+    expect(asset?.status).toBe('deleted');
+    expect(state).toMatchObject({ activeCount: 0, orderVersion: 3 });
+  });
+
+  it('keeps active count and order version consistent after finalization failure and retry', async () => {
+    let failFinalization = true;
+    const repository = new MongooseMediaRepository({
+      failDeleteFinalizationBeforeIdempotency: () => failFinalization,
+    });
+    const context = createMongoMediaTestApp(repository);
+    const auth = token('708');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+    const mediaId = completed.body.data.media.id;
+    const createdAsset = await readMediaAsset(mediaId);
+    expect(createdAsset).not.toBeNull();
+
+    const failed = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-finalize-retry-708')
+      .send(deleteRequestBody);
+    const afterFailureAsset = await readMediaAsset(mediaId);
+    const afterFailureState = await readMediaState(draft.id, createdAsset!.ownerId);
+    failFinalization = false;
+    const retried = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-finalize-retry-708')
+      .send(deleteRequestBody);
+    const afterRetryAsset = await readMediaAsset(mediaId);
+    const afterRetryState = await readMediaState(draft.id, createdAsset!.ownerId);
+
+    expect(failed.status).toBe(503);
+    expect(afterFailureAsset?.status).toBe('delete_pending');
+    expect(afterFailureState).toMatchObject({ activeCount: 1, orderVersion: 2 });
+    expect(retried.status).toBe(200);
+    expect(afterRetryAsset?.status).toBe('deleted');
+    expect(afterRetryState).toMatchObject({ activeCount: 0, orderVersion: 3 });
+  });
+
+  it('retries the same key after a transient provider delete failure', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('709');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+    const mediaId = completed.body.data.media.id;
+    context.provider.failDeletes = true;
+
+    const failed = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-provider-retry-709')
+      .send(deleteRequestBody);
+    context.provider.failDeletes = false;
+    const retried = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-provider-retry-709')
+      .send(deleteRequestBody);
+    const replay = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-provider-retry-709')
+      .send(deleteRequestBody);
+
+    expect(failed.status).toBe(503);
+    expect(retried.status).toBe(200);
+    expect(replay.status).toBe(200);
+    expect(context.provider.deletedPublicIds).toHaveLength(1);
+  });
+
+  it('reclaims an abandoned in-progress idempotency lease after expiry', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('710');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+    const mediaId = completed.body.data.media.id;
+    const createdAsset = await readMediaAsset(mediaId);
+    expect(createdAsset).not.toBeNull();
+    const expired = new Date(Date.now() - 60_000);
+    await context.mediaRepository.beginDeleteIdempotency({
+      key: 'delete-expired-lease-710',
+      ownerId: createdAsset!.ownerId,
+      listingId: draft.id,
+      mediaId,
+      requestFingerprint: deleteFingerprintForTest({
+        ownerId: createdAsset!.ownerId,
+        listingId: draft.id,
+        mediaId,
+      }),
+      now: expired,
+      leaseExpiresAt: expired,
+    });
+
+    const reclaimed = await request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'delete-expired-lease-710')
+      .send(deleteRequestBody);
+
+    expect(reclaimed.status).toBe(200);
+    expect(context.provider.deletedPublicIds).toHaveLength(1);
+  });
+
+  it('prevents concurrent same-key deletes from applying two state transitions', async () => {
+    const context = createMongoMediaTestApp();
+    const auth = token('711');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context.app, auth);
+    const completed = await completeNewPhoto(context, auth, draft.id);
+    const mediaId = completed.body.data.media.id;
+    const createdAsset = await readMediaAsset(mediaId);
+    expect(createdAsset).not.toBeNull();
+
+    const [first, second] = await Promise.all([
+      request(context.app)
+        .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+        .set('Authorization', auth)
+        .set('Idempotency-Key', 'delete-concurrent-711')
+        .send(deleteRequestBody),
+      request(context.app)
+        .delete(`/api/v1/listings/${draft.id}/media/${mediaId}`)
+        .set('Authorization', auth)
+        .set('Idempotency-Key', 'delete-concurrent-711')
+        .send(deleteRequestBody),
+    ]);
+    const state = await readMediaState(draft.id, createdAsset!.ownerId);
+
+    expect([first.status, second.status].filter((status) => status === 200).length).toBeGreaterThan(
+      0,
+    );
+    expect([first.status, second.status].every((status) => status === 200 || status === 409)).toBe(
+      true,
+    );
+    expect(state).toMatchObject({ activeCount: 0, orderVersion: 3 });
+    expect(context.provider.deletedPublicIds).toHaveLength(1);
   });
 });

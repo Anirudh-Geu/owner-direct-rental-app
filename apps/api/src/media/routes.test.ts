@@ -439,20 +439,20 @@ describe('Phase 3B private listing media API', () => {
       .set('Idempotency-Key', 'delete-media-314')
       .send({ reason: 'owner removed photo' });
     context.provider.failDeletes = false;
-    const replayedFailure = await request(context.app)
+    const retry = await request(context.app)
       .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
       .set('Authorization', auth)
       .set('Idempotency-Key', 'delete-media-314')
       .send({ reason: 'owner removed photo' });
-    const retry = await request(context.app)
+    const replay = await request(context.app)
       .delete(`/api/v1/listings/${draft.id}/media/${completed.body.data.media.id}`)
       .set('Authorization', auth)
-      .set('Idempotency-Key', 'delete-media-314-retry')
+      .set('Idempotency-Key', 'delete-media-314')
       .send({ reason: 'owner removed photo' });
 
     expect(failed.status).toBe(503);
-    expect(replayedFailure.status).toBe(503);
     expect(retry.status).toBe(200);
+    expect(replay.status).toBe(200);
     expect(context.provider.deletedPublicIds).toHaveLength(1);
   });
 

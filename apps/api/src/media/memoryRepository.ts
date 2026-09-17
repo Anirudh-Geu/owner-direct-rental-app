@@ -5,6 +5,7 @@ import type {
   DeleteIdempotencyBeginResult,
   DeleteIdempotencyStoredResult,
   MediaCreateInput,
+  MediaListSnapshot,
   MediaRepository,
   ReorderMediaResult,
   StoredMediaAsset,
@@ -15,10 +16,14 @@ export class InMemoryMediaRepository implements MediaRepository {
   private readonly deleteIdempotency = new Map<
     string,
     {
+      key: string;
       ownerId: string;
       listingId: string;
       mediaId: string;
       requestFingerprint: string;
+      status: 'in_progress' | 'retryable' | 'stored';
+      leaseExpiresAt?: Date;
+      lastFailureReason?: string;
       result?: DeleteIdempotencyStoredResult;
     }
   >();
@@ -37,6 +42,16 @@ export class InMemoryMediaRepository implements MediaRepository {
 
   async getListingOrderVersion(listingId: string, ownerId: string) {
     return this.currentOrderVersion(listingId, ownerId);
+  }
+
+  async listActiveForListingSnapshot(
+    listingId: string,
+    ownerId: string,
+  ): Promise<MediaListSnapshot> {
+    return {
+      assets: this.activeForListing(listingId, ownerId),
+      orderVersion: this.currentOrderVersion(listingId, ownerId),
+    };
   }
 
   async createCompletedAsset(
@@ -137,6 +152,7 @@ export class InMemoryMediaRepository implements MediaRepository {
     if (!current || current.ownerId !== ownerId || current.listingId !== listingId) {
       throw new Error('Media asset not found');
     }
+    if (current.status === 'deleted') return current;
     const now = new Date();
     const nextOrderVersion = this.currentOrderVersion(listingId, ownerId) + 1;
     const { deleteFailureReason, ...withoutFailure } = current;
@@ -156,10 +172,11 @@ export class InMemoryMediaRepository implements MediaRepository {
 
   async markDeleteFailed(mediaId: string, ownerId: string, reason: string) {
     const current = this.assets.get(mediaId);
-    if (!current || current.ownerId !== ownerId) throw new Error('Media asset not found');
+    if (!current || current.ownerId !== ownerId || current.status !== 'delete_pending') {
+      return null;
+    }
     const updated = {
       ...current,
-      status: 'delete_pending' as const,
       version: current.version + 1,
       updatedAt: new Date(),
       deleteFailureReason: reason.slice(0, 200),
@@ -168,12 +185,30 @@ export class InMemoryMediaRepository implements MediaRepository {
     return updated;
   }
 
+  async finalizeDeletedMedia(input: {
+    mediaId: string;
+    ownerId: string;
+    listingId: string;
+    idempotencyKey: string;
+    result: DeleteIdempotencyStoredResult;
+  }) {
+    const deleted = await this.markDeleted(input.mediaId, input.ownerId, input.listingId);
+    await this.finishDeleteIdempotency({
+      key: input.idempotencyKey,
+      ownerId: input.ownerId,
+      result: input.result,
+    });
+    return deleted;
+  }
+
   async beginDeleteIdempotency(input: {
     key: string;
     ownerId: string;
     listingId: string;
     mediaId: string;
     requestFingerprint: string;
+    now: Date;
+    leaseExpiresAt: Date;
   }): Promise<DeleteIdempotencyBeginResult> {
     const existing = this.deleteIdempotency.get(input.key);
     if (existing) {
@@ -185,11 +220,33 @@ export class InMemoryMediaRepository implements MediaRepository {
       ) {
         return { action: 'conflict' };
       }
-      return existing.result
-        ? { action: 'replay', result: existing.result }
-        : { action: 'in_progress' };
+      if (existing.status === 'stored' && existing.result) {
+        return { action: 'replay', result: existing.result };
+      }
+      if (
+        existing.status === 'retryable' ||
+        (existing.leaseExpiresAt && existing.leaseExpiresAt <= input.now)
+      ) {
+        const { lastFailureReason, ...withoutFailure } = existing;
+        void lastFailureReason;
+        this.deleteIdempotency.set(input.key, {
+          ...withoutFailure,
+          status: 'in_progress',
+          leaseExpiresAt: input.leaseExpiresAt,
+        });
+        return { action: 'start' };
+      }
+      return { action: 'in_progress' };
     }
-    this.deleteIdempotency.set(input.key, input);
+    this.deleteIdempotency.set(input.key, {
+      key: input.key,
+      ownerId: input.ownerId,
+      listingId: input.listingId,
+      mediaId: input.mediaId,
+      requestFingerprint: input.requestFingerprint,
+      status: 'in_progress',
+      leaseExpiresAt: input.leaseExpiresAt,
+    });
     return { action: 'start' };
   }
 
@@ -202,7 +259,27 @@ export class InMemoryMediaRepository implements MediaRepository {
     if (!existing || existing.ownerId !== input.ownerId) {
       throw new Error('Idempotency record not found');
     }
-    this.deleteIdempotency.set(input.key, { ...existing, result: input.result });
+    const { leaseExpiresAt, lastFailureReason, ...withoutLease } = existing;
+    void leaseExpiresAt;
+    void lastFailureReason;
+    this.deleteIdempotency.set(input.key, {
+      ...withoutLease,
+      status: 'stored',
+      result: input.result,
+    });
+  }
+
+  async releaseDeleteIdempotency(input: { key: string; ownerId: string; reason: string }) {
+    const existing = this.deleteIdempotency.get(input.key);
+    if (!existing || existing.ownerId !== input.ownerId || existing.status !== 'in_progress') {
+      return;
+    }
+    this.deleteIdempotency.set(input.key, {
+      ...existing,
+      status: 'retryable',
+      leaseExpiresAt: new Date(0),
+      lastFailureReason: input.reason.slice(0, 200),
+    });
   }
 
   private activeForListing(listingId: string, ownerId: string) {

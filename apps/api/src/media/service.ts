@@ -88,10 +88,10 @@ export class MediaService {
 
   async listOwnedMedia(user: AuthenticatedUser, listingId: string) {
     const listing = await this.requireOwnedDraft(user, listingId);
-    const [assets, orderVersion] = await Promise.all([
-      this.media.listActiveForListing(listing.id, user.id),
-      this.media.getListingOrderVersion(listing.id, user.id),
-    ]);
+    const { assets, orderVersion } = await this.media.listActiveForListingSnapshot(
+      listing.id,
+      user.id,
+    );
     return {
       results: assets.map((asset) => this.toOwnerMediaDto(asset)),
       orderVersion,
@@ -146,12 +146,15 @@ export class MediaService {
       mediaId,
       body: input,
     });
+    const now = new Date();
     const idempotency = await this.media.beginDeleteIdempotency({
       key: idempotencyKey,
       ownerId: user.id,
       listingId: listing.id,
       mediaId,
       requestFingerprint: fingerprint,
+      now,
+      leaseExpiresAt: new Date(now.getTime() + deleteIdempotencyLeaseMs),
     });
     if (idempotency.action === 'conflict') {
       throw new AppError(
@@ -179,19 +182,15 @@ export class MediaService {
     }
 
     const storeAndThrow = async (error: AppError): Promise<never> => {
-      await this.media.finishDeleteIdempotency({
-        key: idempotencyKey,
-        ownerId: user.id,
-        result: {
-          status: error.status,
-          ok: false,
-          error: {
-            code: error.code,
-            message: error.message,
-            ...(error.details === undefined ? {} : { details: error.details }),
-          },
-        },
-      });
+      try {
+        await this.media.finishDeleteIdempotency({
+          key: idempotencyKey,
+          ownerId: user.id,
+          result: errorResult(error),
+        });
+      } catch {
+        await this.releaseDeleteKey(idempotencyKey, user.id, 'Failed to store delete error result');
+      }
       throw error;
     };
 
@@ -201,34 +200,69 @@ export class MediaService {
     }
     if (pending.alreadyDeleted) {
       const result = { removed: true as const };
-      await this.media.finishDeleteIdempotency({
-        key: idempotencyKey,
-        ownerId: user.id,
-        result: { status: 200, ok: true, data: result },
-      });
+      try {
+        await this.media.finishDeleteIdempotency({
+          key: idempotencyKey,
+          ownerId: user.id,
+          result: { status: 200, ok: true, data: result },
+        });
+      } catch {
+        await this.releaseDeleteKey(
+          idempotencyKey,
+          user.id,
+          'Failed to store already-deleted result',
+        );
+        throw new AppError(
+          503,
+          'UPLOAD_REJECTED',
+          'Media deletion finalization is temporarily unavailable',
+        );
+      }
       return result;
     }
 
     try {
       await this.provider.deletePhoto(pending.asset.publicId);
-      await this.media.markDeleted(mediaId, user.id, listing.id);
-      const result = { removed: true as const };
-      await this.media.finishDeleteIdempotency({
-        key: idempotencyKey,
-        ownerId: user.id,
-        result: { status: 200, ok: true, data: result },
-      });
-      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Provider deletion failed';
       await this.media.markDeleteFailed(mediaId, user.id, message);
-      await storeAndThrow(
-        new AppError(
-          503,
-          'UPLOAD_REJECTED',
-          'Media deletion is pending because the provider is temporarily unavailable',
-        ),
+      await this.releaseDeleteKey(idempotencyKey, user.id, message);
+      throw new AppError(
+        503,
+        'UPLOAD_REJECTED',
+        'Media deletion is pending because the provider is temporarily unavailable',
       );
+    }
+
+    const result = { removed: true as const };
+    try {
+      await this.media.finalizeDeletedMedia({
+        mediaId,
+        ownerId: user.id,
+        listingId: listing.id,
+        idempotencyKey,
+        result: { status: 200, ok: true, data: result },
+      });
+    } catch {
+      await this.releaseDeleteKey(
+        idempotencyKey,
+        user.id,
+        'Failed to finalize media deletion after provider deletion',
+      );
+      throw new AppError(
+        503,
+        'UPLOAD_REJECTED',
+        'Media deletion finalization is temporarily unavailable',
+      );
+    }
+    return result;
+  }
+
+  private async releaseDeleteKey(idempotencyKey: string, ownerId: string, reason: string) {
+    try {
+      await this.media.releaseDeleteIdempotency({ key: idempotencyKey, ownerId, reason });
+    } catch {
+      // Lease expiry makes the delete recoverable even if this retry marker cannot be stored.
     }
   }
 
@@ -357,6 +391,18 @@ const stableJson = (value: unknown): string => {
   }
   return JSON.stringify(value);
 };
+
+const errorResult = (error: AppError) => ({
+  status: error.status,
+  ok: false as const,
+  error: {
+    code: error.code,
+    message: error.message,
+    ...(error.details === undefined ? {} : { details: error.details }),
+  },
+});
+
+const deleteIdempotencyLeaseMs = 5 * 60 * 1000;
 
 const normalizeFolder = (folder: string) =>
   folder

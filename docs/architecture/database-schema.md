@@ -369,7 +369,9 @@ Durable idempotency records for private draft media deletion requests.
   listingId: ObjectId | string,
   mediaId: ObjectId | string,
   requestFingerprint: string,
-  status: "in_progress" | "stored",
+  status: "in_progress" | "retryable" | "stored",
+  leaseExpiresAt?: Date,
+  lastFailureReason?: string,
   result?: {
     status: number,
     ok: boolean,
@@ -381,7 +383,9 @@ Durable idempotency records for private draft media deletion requests.
 }
 ```
 
-Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, mediaId: 1, updatedAt: -1 }`
+Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, mediaId: 1, updatedAt: -1 }`, `{ status: 1, leaseExpiresAt: 1 }`
+
+Successful provider deletion is finalized in one MongoDB transaction with the media asset status, per-listing `activeCount`, `orderVersion`, active order compaction, and stored successful idempotency result. Provider failures and finalization failures leave the idempotency record retryable; expired `in_progress` leases can be safely reclaimed by the same request fingerprint.
 
 ### 3.11 `favorites`
 

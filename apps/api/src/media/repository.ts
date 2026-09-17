@@ -44,6 +44,11 @@ export type ReorderMediaResult =
   | { ok: true; assets: StoredMediaAsset[]; orderVersion: number }
   | { ok: false; reason: 'not_found_or_forbidden' | 'version_conflict'; currentVersion?: number };
 
+export interface MediaListSnapshot {
+  assets: StoredMediaAsset[];
+  orderVersion: number;
+}
+
 export type DeleteMarkResult =
   | { ok: true; asset: StoredMediaAsset; alreadyDeleted: boolean }
   | { ok: false; reason: 'not_found_or_forbidden' };
@@ -68,6 +73,7 @@ export interface MediaRepository {
   ): Promise<StoredMediaAsset | null>;
   listActiveForListing(listingId: string, ownerId: string): Promise<StoredMediaAsset[]>;
   getListingOrderVersion(listingId: string, ownerId: string): Promise<number>;
+  listActiveForListingSnapshot(listingId: string, ownerId: string): Promise<MediaListSnapshot>;
   createCompletedAsset(input: MediaCreateInput, maxPhotos: number): Promise<CreateMediaResult>;
   reorderListingMedia(input: {
     listingId: string;
@@ -77,18 +83,36 @@ export interface MediaRepository {
   }): Promise<ReorderMediaResult>;
   markDeletePending(mediaId: string, ownerId: string, listingId: string): Promise<DeleteMarkResult>;
   markDeleted(mediaId: string, ownerId: string, listingId: string): Promise<StoredMediaAsset>;
-  markDeleteFailed(mediaId: string, ownerId: string, reason: string): Promise<StoredMediaAsset>;
+  finalizeDeletedMedia(input: {
+    mediaId: string;
+    ownerId: string;
+    listingId: string;
+    idempotencyKey: string;
+    result: DeleteIdempotencyStoredResult;
+  }): Promise<StoredMediaAsset>;
+  markDeleteFailed(
+    mediaId: string,
+    ownerId: string,
+    reason: string,
+  ): Promise<StoredMediaAsset | null>;
   beginDeleteIdempotency(input: {
     key: string;
     ownerId: string;
     listingId: string;
     mediaId: string;
     requestFingerprint: string;
+    now: Date;
+    leaseExpiresAt: Date;
   }): Promise<DeleteIdempotencyBeginResult>;
   finishDeleteIdempotency(input: {
     key: string;
     ownerId: string;
     result: DeleteIdempotencyStoredResult;
+  }): Promise<void>;
+  releaseDeleteIdempotency(input: {
+    key: string;
+    ownerId: string;
+    reason: string;
   }): Promise<void>;
 }
 
