@@ -11,7 +11,13 @@ export type SelfSelectableRole = z.infer<typeof SelfSelectableRoleSchema>;
 export const LocaleSchema = z.enum(['en', 'hi']);
 export type Locale = z.infer<typeof LocaleSchema>;
 
-export const ConsentTypeSchema = z.enum(['terms', 'privacy', 'marketing', 'age']);
+export const ConsentTypeSchema = z.enum([
+  'terms',
+  'privacy',
+  'marketing',
+  'age',
+  'listing_declaration',
+]);
 export type ConsentType = z.infer<typeof ConsentTypeSchema>;
 
 export const ErrorCodeSchema = z.enum([
@@ -176,6 +182,90 @@ export const listingStates = [
 ] as const;
 export const ListingStateSchema = z.enum(listingStates);
 export type ListingState = z.infer<typeof ListingStateSchema>;
+
+export const currentPublisherDeclaration = {
+  version: 'listing-declaration-2026-09-17',
+  text:
+    'I declare that I am at least 18 years old; I am the property owner or an authorized PG manager; I do not charge brokerage; the listing information is accurate to the best of my knowledge; I am authorized to advertise this accommodation; I am not submitting prohibited, misleading, discriminatory, fraudulent, or duplicate content; and I accept the current declaration and terms version.',
+} as const;
+
+export const PublisherDeclarationAcceptanceRequestSchema = z
+  .object({
+    version: z.number().int().min(1),
+    declarationAccepted: z.literal(true),
+    declarationTextVersion: z.string().min(1).max(80),
+    termsAccepted: z.literal(true),
+  })
+  .strict();
+export type PublisherDeclarationAcceptanceRequest = z.infer<
+  typeof PublisherDeclarationAcceptanceRequestSchema
+>;
+
+export const AutomatedListingCheckReasonCodeSchema = z.enum([
+  'required_fields_missing',
+  'required_photos_missing',
+  'duplicate_listing_signal',
+  'repeated_submission_signal',
+  'brokerage_language_detected',
+  'prohibited_text_detected',
+  'document_evidence_field_detected',
+  'contact_info_in_text',
+  'invalid_numeric_values',
+  'inconsistent_category_details',
+  'photo_metadata_issue',
+]);
+export type AutomatedListingCheckReasonCode = z.infer<
+  typeof AutomatedListingCheckReasonCodeSchema
+>;
+
+export const AutomatedListingCheckDecisionSchema = z.enum([
+  'passed_publish',
+  'manual_review',
+  'changes_required',
+]);
+export type AutomatedListingCheckDecision = z.infer<typeof AutomatedListingCheckDecisionSchema>;
+
+export const ListingSubmissionResultSchema = z
+  .object({
+    listingId: z.string(),
+    status: ListingStateSchema,
+    version: z.number().int().min(1),
+    manualReviewRequired: z.boolean(),
+    reasonCodes: z.array(AutomatedListingCheckReasonCodeSchema),
+    messages: z.array(z.string().min(1)),
+    checkRunId: z.string(),
+    submittedAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type ListingSubmissionResult = z.infer<typeof ListingSubmissionResultSchema>;
+
+export interface AutomatedListingCheckProvider {
+  run(input: {
+    listing: ListingRequiredFieldSource & {
+      id: string;
+      ownerId: string;
+      version: number;
+      status: ListingState;
+    };
+    media: readonly {
+      id: string;
+      guidedLabel?: GuidedPhotoLabel;
+      width: number;
+      height: number;
+      bytes: number;
+    }[];
+    duplicateSignals: {
+      exactFingerprintMatches: number;
+      recentSubmissionAttemptsLastHour: number;
+    };
+  }): Promise<{
+    decision: AutomatedListingCheckDecision;
+    reasonCodes: AutomatedListingCheckReasonCode[];
+    evidence: Record<string, unknown>;
+    messages: string[];
+  }>;
+}
 
 export const Phase3ADraftTransitionSchema = z.object({
   from: z.literal('draft'),

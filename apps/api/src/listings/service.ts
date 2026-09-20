@@ -1,17 +1,28 @@
+import { createHash } from 'node:crypto';
+import type { Environment } from '@rental/config';
 import {
   getMissingListingRequiredFields,
+  type AutomatedListingCheckProvider,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
   type ListingRequiredFieldSource,
   type OwnerListingDto,
+  type PublisherDeclarationAcceptanceRequest,
   type PublisherRole,
 } from '@rental/contracts';
+import { hashSensitiveValue } from '../auth/hash.js';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
+import { DeterministicAutomatedListingCheckProvider } from './automatedChecks.js';
 import type { ListingDraftData, ListingRepository, StoredListing } from './repository.js';
 
 export class ListingService {
-  constructor(private readonly repository: ListingRepository) {}
+  constructor(
+    private readonly repository: ListingRepository,
+    private readonly env: Environment,
+    private readonly checkProvider: AutomatedListingCheckProvider =
+      new DeterministicAutomatedListingCheckProvider(),
+  ) {}
 
   async createDraft(
     user: AuthenticatedUser,
@@ -54,7 +65,7 @@ export class ListingService {
       throw new AppError(
         409,
         'STATE_CONFLICT',
-        'Phase 3A does not expose publication or review transitions',
+        'Use the listing submission endpoint for publication transitions',
       );
     }
 
@@ -69,10 +80,88 @@ export class ListingService {
     return toOwnerListingDto(result.listing);
   }
 
+  async submitDraft(
+    user: AuthenticatedUser,
+    listingId: string,
+    input: PublisherDeclarationAcceptanceRequest,
+    idempotencyKey?: string,
+    requestContext: { ipAddress?: string; deviceId?: string; correlationId?: string } = {},
+  ) {
+    if (!idempotencyKey) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Idempotency-Key is required');
+    }
+    if (!user.phoneVerified) {
+      throw new AppError(403, 'FORBIDDEN', 'Phone verification is required before submission');
+    }
+    if (input.declarationTextVersion !== this.env.LISTING_DECLARATION_VERSION) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Current publisher declaration is required', {
+        expectedVersion: this.env.LISTING_DECLARATION_VERSION,
+        receivedVersion: input.declarationTextVersion,
+      });
+    }
+
+    const now = new Date();
+    const persisted = await this.repository.submitListing({
+      ownerId: user.id,
+      listingId,
+      idempotencyKey,
+      requestFingerprint: submissionRequestFingerprint({
+        ownerId: user.id,
+        listingId,
+        body: input,
+      }),
+      expectedVersion: input.version,
+      declaration: {
+        userId: user.id,
+        declarationTextVersion: this.env.LISTING_DECLARATION_VERSION,
+        declarationTextHash: hashText(this.env.LISTING_DECLARATION_TEXT),
+        declaredAge18: Boolean(user.age18DeclaredAt),
+        termsVersion: this.env.LEGAL_TERMS_VERSION,
+        acceptedAt: now,
+        ...(requestContext.ipAddress
+          ? { ipHash: hashSensitiveValue(requestContext.ipAddress, this.env.PHONE_HASH_PEPPER) }
+          : {}),
+        ...(requestContext.deviceId
+          ? { deviceHash: hashSensitiveValue(requestContext.deviceId, this.env.PHONE_HASH_PEPPER) }
+          : {}),
+      },
+      checkProvider: this.checkProvider,
+      fingerprintPepper:
+        this.env.LISTING_FINGERPRINT_PEPPER ??
+        this.env.PHONE_HASH_PEPPER ??
+        'test-listing-fingerprint-pepper',
+      ...(requestContext.correlationId ? { correlationId: requestContext.correlationId } : {}),
+    });
+    if (!persisted.ok) {
+      if (persisted.reason === 'idempotency_conflict') {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency-Key was already used for a different listing submission request',
+        );
+      }
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'A listing submission with this Idempotency-Key is already in progress',
+      );
+    }
+    if (!persisted.stored.ok) {
+      throw new AppError(
+        persisted.stored.status,
+        persisted.stored.code,
+        persisted.stored.message,
+        persisted.stored.details,
+      );
+    }
+    return persisted.stored.data;
+  }
+
   private async getOwnedListing(user: AuthenticatedUser, listingId: string) {
     const listing = await this.repository.findListingById(listingId);
-    if (!listing || listing.ownerId !== user.id)
+    if (!listing || listing.ownerId !== user.id) {
       throw new AppError(404, 'NOT_FOUND', 'Listing was not found');
+    }
     return listing;
   }
 }
@@ -131,10 +220,14 @@ const mergeDraftData = (current: ListingDraftData, patch: ListingDraftData): Lis
   ...(patch.policies ? { policies: { ...current.policies, ...patch.policies } } : {}),
 });
 
-const toRequiredFieldSource = (listing: StoredListing): ListingRequiredFieldSource => {
+const toRequiredFieldSource = (
+  listing: StoredListing,
+  overrides: Partial<ListingRequiredFieldSource> = {},
+): ListingRequiredFieldSource => {
   const source: ListingRequiredFieldSource = {
     category: listing.category,
     publisherRole: listing.publisherRole,
+    ...overrides,
   };
   if (listing.draft.title !== undefined) source.title = listing.draft.title;
   if (listing.draft.location !== undefined) source.location = listing.draft.location;
@@ -142,8 +235,9 @@ const toRequiredFieldSource = (listing: StoredListing): ListingRequiredFieldSour
   if (listing.draft.details !== undefined) source.details = listing.draft.details;
   if (listing.draft.policies !== undefined) source.policies = listing.draft.policies;
   if (listing.draft.amenities !== undefined) source.amenities = listing.draft.amenities;
-  if (listing.draft.zeroBrokerageClaimed !== undefined)
+  if (listing.draft.zeroBrokerageClaimed !== undefined) {
     source.zeroBrokerageClaimed = listing.draft.zeroBrokerageClaimed;
+  }
   return source;
 };
 
@@ -161,7 +255,7 @@ const updateFailureToError = (
     return new AppError(
       409,
       'STATE_CONFLICT',
-      'Only private draft listings can be autosaved in Phase 3A',
+      'Only private draft listings can be autosaved',
       failure.currentStatus ? { currentStatus: failure.currentStatus } : undefined,
     );
   }
@@ -174,4 +268,33 @@ const updateFailureToError = (
       receivedVersion,
     },
   );
+};
+
+const submissionRequestFingerprint = (input: {
+  ownerId: string;
+  listingId: string;
+  body: PublisherDeclarationAcceptanceRequest;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'POST',
+        path: `/listings/${input.listingId}/submit`,
+        ownerId: input.ownerId,
+        body: input.body,
+      }),
+    )
+    .digest('hex');
+
+const hashText = (value: string) => createHash('sha256').update(value).digest('hex');
+
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
 };

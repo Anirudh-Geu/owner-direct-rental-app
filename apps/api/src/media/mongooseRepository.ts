@@ -4,16 +4,17 @@ import {
   approvedListingPhotoMimeTypes,
   guidedPhotoLabels,
 } from '@rental/contracts';
-import type {
-  CreateMediaResult,
-  DeleteMarkResult,
-  DeleteIdempotencyBeginResult,
-  DeleteIdempotencyStoredResult,
-  MediaCreateInput,
-  MediaListSnapshot,
-  MediaRepository,
-  ReorderMediaResult,
-  StoredMediaAsset,
+import {
+  MediaListingStateConflictError,
+  type CreateMediaResult,
+  type DeleteMarkResult,
+  type DeleteIdempotencyBeginResult,
+  type DeleteIdempotencyStoredResult,
+  type MediaCreateInput,
+  type MediaListSnapshot,
+  type MediaRepository,
+  type ReorderMediaResult,
+  type StoredMediaAsset,
 } from './repository.js';
 
 interface MediaAssetDocument {
@@ -159,6 +160,9 @@ export class MongooseMediaRepository implements MediaRepository {
   constructor(
     private readonly faults: {
       failDeleteFinalizationBeforeIdempotency?: () => boolean;
+      beforeCreateDraftGuard?: () => Promise<void>;
+      beforeFinalizeDeleteCommit?: () => Promise<void>;
+      beforeReorderCommit?: () => Promise<void>;
     } = {},
   ) {}
 
@@ -219,6 +223,11 @@ export class MongooseMediaRepository implements MediaRepository {
       try {
         let result: CreateMediaResult | undefined;
         await session.withTransaction(async () => {
+          await this.faults.beforeCreateDraftGuard?.();
+          if (!(await assertListingDraftInSession(input.listingId, input.ownerId, session))) {
+            result = { ok: false, reason: 'invalid_state' };
+            return;
+          }
           const existing = await this.models.MediaAsset.findOne(providerIdentityFilter(input))
             .session(session)
             .lean<MediaAssetDocument | null>();
@@ -322,6 +331,10 @@ export class MongooseMediaRepository implements MediaRepository {
       ) {
         return { ok: false, reason: 'not_found_or_forbidden' };
       }
+      await this.faults.beforeReorderCommit?.();
+      if (!(await assertListingDraftInSession(input.listingId, input.ownerId, session))) {
+        return { ok: false, reason: 'invalid_state' };
+      }
 
       const nextVersion = currentVersion + 1;
       await this.models.MediaListingState.updateOne(
@@ -362,27 +375,37 @@ export class MongooseMediaRepository implements MediaRepository {
     listingId: string,
   ): Promise<DeleteMarkResult> {
     if (!Types.ObjectId.isValid(mediaId)) return { ok: false, reason: 'not_found_or_forbidden' };
-    const deleted = await this.models.MediaAsset.findOne({
-      _id: mediaId,
-      ownerId,
-      listingId,
-      status: 'deleted',
-    }).lean<MediaAssetDocument | null>();
-    if (deleted) return { ok: true, asset: toStoredMediaAsset(deleted), alreadyDeleted: true };
+    return this.withRetryableTransaction(async (session) => {
+      if (!(await assertListingDraftInSession(listingId, ownerId, session))) {
+        return { ok: false, reason: 'invalid_state' };
+      }
+      const deleted = await this.models.MediaAsset.findOne({
+        _id: mediaId,
+        ownerId,
+        listingId,
+        status: 'deleted',
+      })
+        .session(session)
+        .lean<MediaAssetDocument | null>();
+      if (deleted) return { ok: true, asset: toStoredMediaAsset(deleted), alreadyDeleted: true };
 
-    const record = await this.models.MediaAsset.findOneAndUpdate(
-      { _id: mediaId, ownerId, listingId, status: { $in: ['ready', 'delete_pending'] } },
-      { $set: { status: 'delete_pending' }, $inc: { version: 1 } },
-      { new: true },
-    ).lean<MediaAssetDocument | null>();
-    return record
-      ? { ok: true, asset: toStoredMediaAsset(record), alreadyDeleted: false }
-      : { ok: false, reason: 'not_found_or_forbidden' };
+      const record = await this.models.MediaAsset.findOneAndUpdate(
+        { _id: mediaId, ownerId, listingId, status: { $in: ['ready', 'delete_pending'] } },
+        { $set: { status: 'delete_pending' }, $inc: { version: 1 } },
+        { new: true, session },
+      ).lean<MediaAssetDocument | null>();
+      return record
+        ? { ok: true, asset: toStoredMediaAsset(record), alreadyDeleted: false }
+        : { ok: false, reason: 'not_found_or_forbidden' };
+    });
   }
 
   async markDeleted(mediaId: string, ownerId: string, listingId: string) {
     await this.ensureListingState(listingId, ownerId);
     return this.withRetryableTransaction(async (session) => {
+      if (!(await assertListingDraftInSession(listingId, ownerId, session))) {
+        throw new MediaListingStateConflictError();
+      }
       const current = await this.models.MediaAsset.findOne({ _id: mediaId, ownerId, listingId })
         .session(session)
         .lean<MediaAssetDocument | null>();
@@ -430,6 +453,10 @@ export class MongooseMediaRepository implements MediaRepository {
   }) {
     await this.ensureListingState(input.listingId, input.ownerId);
     return this.withRetryableTransaction(async (session) => {
+      if (!(await assertListingDraftInSession(input.listingId, input.ownerId, session))) {
+        throw new MediaListingStateConflictError();
+      }
+      await this.faults.beforeFinalizeDeleteCommit?.();
       const current = await this.models.MediaAsset.findOne({
         _id: input.mediaId,
         ownerId: input.ownerId,
@@ -730,6 +757,24 @@ const providerIdentityFilter = (input: MediaCreateInput) => ({
   provider: input.provider,
   $or: [{ publicId: input.publicId }, { providerAssetId: input.providerAssetId }],
 });
+
+const assertListingDraftInSession = async (
+  listingId: string,
+  ownerId: string,
+  session: mongoose.ClientSession,
+) => {
+  if (!Types.ObjectId.isValid(listingId)) return false;
+  const listing = await mongoose.connection.collection('properties').updateOne(
+    {
+      _id: new Types.ObjectId(listingId),
+      ownerId,
+      status: 'draft',
+    },
+    { $inc: { mediaMutationVersion: 1 } },
+    { session },
+  );
+  return listing.matchedCount === 1;
+};
 
 const firstFreeSlot = (usedSlots: number[], maxPhotos: number) => {
   const used = new Set(usedSlots);

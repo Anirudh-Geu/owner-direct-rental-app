@@ -1,4 +1,9 @@
+import { currentPublisherDeclaration } from '@rental/contracts';
 import { z } from 'zod';
+
+export const publisherDeclarationDefinitions = {
+  [currentPublisherDeclaration.version]: currentPublisherDeclaration.text,
+} as const;
 
 const booleanString = z.enum(['true', 'false']).transform((v) => v === 'true');
 const csv = z
@@ -33,6 +38,12 @@ export const environmentSchema = z
     LEGAL_TERMS_VERSION: z.string().min(1).default('terms-2026-09-05-draft'),
     LEGAL_PRIVACY_VERSION: z.string().min(1).default('privacy-2026-09-05-draft'),
     LEGAL_AGE_VERSION: z.string().min(1).default('age-2026-09-05-draft'),
+    LISTING_DECLARATION_VERSION: z.string().min(1).default('listing-declaration-2026-09-17'),
+    LISTING_DECLARATION_TEXT: z
+      .string()
+      .min(1)
+      .default(publisherDeclarationDefinitions['listing-declaration-2026-09-17']),
+    LISTING_FINGERPRINT_PEPPER: z.string().optional(),
     ACCOUNT_DELETION_RETENTION_DAYS: z.coerce.number().int().min(1).max(30).default(30),
     OTP_WINDOW_MS: z.coerce.number().positive().default(600000),
     OTP_RESEND_COOLDOWN_MS: z.coerce.number().positive().default(30000),
@@ -74,6 +85,28 @@ export const environmentSchema = z
         code: 'custom',
         message: 'PHONE_HASH_PEPPER is required in production',
         path: ['PHONE_HASH_PEPPER'],
+      });
+    }
+    const declarationText =
+      publisherDeclarationDefinitions[
+        v.LISTING_DECLARATION_VERSION as keyof typeof publisherDeclarationDefinitions
+      ];
+    if (!declarationText || declarationText !== v.LISTING_DECLARATION_TEXT) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'LISTING_DECLARATION_VERSION and LISTING_DECLARATION_TEXT must match an approved declaration definition',
+        path: ['LISTING_DECLARATION_VERSION'],
+      });
+    }
+    if (
+      (v.APP_ENV === 'production' || v.APP_ENV === 'staging') &&
+      !v.LISTING_FINGERPRINT_PEPPER
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'LISTING_FINGERPRINT_PEPPER is required in staging and production',
+        path: ['LISTING_FINGERPRINT_PEPPER'],
       });
     }
     if (

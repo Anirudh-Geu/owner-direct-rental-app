@@ -15,6 +15,7 @@ Owner-Direct Rental Marketplace
 - "OwnerDirect" is only a temporary internal codename. Brand names, package identifiers, domains, emails, support contacts, emergency contacts, moderator identities, and budget thresholds belong in configuration, not hardcoded application constants.
 - Phase 3A implements private listing draft persistence only. It does not implement media upload, automated checks, moderation decisions, publication, public search, map search, contact, visits, or public listing detail.
 - Phase 3A draft autosave must be persisted with one atomic conditional update on listing ID, owner ID, `draft` status, and expected `version`; the version increments only when that conditional update succeeds.
+- Phase 3C implements private listing submission from `draft` through deterministic automated checks to `live` or `manual_review`. It stores no fabricated risk scores and performs no AI, OCR, computer-vision, or external moderation checks.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -127,6 +128,7 @@ Indexes:
   },
   zeroBrokerageClaimed: boolean,
   declarationId?: ObjectId,
+  mediaMutationVersion?: number,
   location: {
     point: { type: "Point", coordinates: [number, number] },
     approximatePoint: { type: "Point", coordinates: [number, number] },
@@ -193,8 +195,6 @@ Indexes:
   },
   automatedChecks: {
     latestRunId?: ObjectId,
-    riskScore: number,
-    flags: string[],
     passedRequiredFields: boolean,
     passedPhotoValidation: boolean,
     passedDuplicateSpamChecks: boolean,
@@ -217,6 +217,8 @@ Indexes:
   },
   version: number,
   createIdempotencyKey?: string,
+  declarationId?: ObjectId,
+  latestAutomatedCheckRunId?: ObjectId | string,
   submittedAt?: Date,
   liveAt?: Date,
   expiresAt?: Date,
@@ -235,11 +237,11 @@ Indexes:
 - `{ ownerId: 1, status: 1, updatedAt: -1 }`
 - Unique sparse `{ ownerId: 1, createIdempotencyKey: 1 }`
 - `{ _id: 1, ownerId: 1, version: 1 }`
-- `{ "automatedChecks.riskScore": -1, status: 1 }`
+- `{ latestAutomatedCheckRunId: 1 }` sparse
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs.
 
 ### 3.6 `publisherDeclarations`
 
@@ -253,7 +255,9 @@ Records the self-declaration required before posting.
   publisherRole: "property_owner" | "pg_manager",
   declarationTextVersion: string,
   declarationTextHash: string,
+  declaredAge18: boolean,
   declaredNoBrokerage: boolean,
+  termsVersion: string,
   acceptedAt: Date,
   ipHash?: string,
   deviceHash?: string
@@ -267,30 +271,104 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 ```ts
 {
   _id: ObjectId,
+  runId: string,
   propertyId: ObjectId,
   triggeredBy: ObjectId | "system",
   trigger: "submit" | "edit" | "renew" | "report" | "scheduled",
-  result: "passed_publish" | "manual_review" | "changes_required" | "rejected",
-  riskScore: number,
-  signals: {
-    repeatedBrokerReports?: boolean,
-    manyUnrelatedPropertiesOrCities?: boolean,
-    duplicateAddress?: boolean,
-    duplicatePhotos?: boolean,
-    duplicateDescription?: boolean,
-    brokerageLanguage?: boolean,
-    phoneNumberInImages?: boolean,
-    suspiciousDeviceGraph?: boolean,
-    advancePaymentDemand?: boolean,
-    frequentDeleteRepost?: boolean,
-    prohibitedContent?: boolean
-  },
-  notes: string[],
+  result: "passed_publish" | "manual_review" | "changes_required",
+  reasonCodes: string[],
+  evidence: object,
+  messages: string[],
   createdAt: Date
 }
 ```
 
-Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, riskScore: -1, createdAt: -1 }`, `{ "signals.brokerageLanguage": 1 }`, `{ "signals.phoneNumberInImages": 1 }`
+Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`
+
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented.
+
+### 3.7.1 `listingSubmissionIdempotencyKeys`
+
+Durable idempotency records for `POST /api/v1/listings/:id/submit`.
+
+```ts
+{
+  _id: ObjectId,
+  key: string,
+  ownerId: ObjectId | string,
+  listingId: ObjectId | string,
+  requestFingerprint: string,
+  status: "in_progress" | "stored",
+  result?: object,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, updatedAt: -1 }`
+
+The request fingerprint covers owner, listing, endpoint, method, and the accepted declaration request. Same-key replays with the same fingerprint return stored success and stored non-retryable errors. Retryable validation failures such as missing required ready photos persist automated-check and audit attempt records but do not leave a permanent submission idempotency result, so the same key/request can be retried after the authoritative media/listing snapshot is corrected. Same-key reuse with a different stored fingerprint returns `IDEMPOTENCY_CONFLICT`.
+
+### 3.7.2 `listingFingerprintGuards`
+
+Normalized duplicate-signal guard records. Sensitive address comparison material is HMAC-SHA-256 hashed with `LISTING_FINGERPRINT_PEPPER` and explicit `address`, `content`, and `unit` domain separation; raw exact address values and plain low-entropy SHA-256 address hashes are not stored here.
+
+```ts
+{
+  _id: ObjectId,
+  listingId: ObjectId | string,
+  ownerId: ObjectId | string,
+  category: ListingCategory,
+  normalizedAddressHash: string,
+  contentFingerprintHash: string,
+  unitFingerprintHash: string,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, unique `{ normalizedAddressHash: 1, contentFingerprintHash: 1, unitFingerprintHash: 1 }`
+
+The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions to manual review rather than exposing exact address data or permanently blocking legitimate units.
+
+### 3.7.3 `listingSubmissionAttemptLedgers`
+
+Deterministic owner attempt ledgers for repeated-submission signals, including failed validation attempts. The Mongo transaction appends each submission attempt and prunes attempts older than the rolling preceding 60 minutes (`createdAt >= now - 60 minutes` remains counted), so the signal is not tied to wall-clock hour buckets.
+
+```ts
+{
+  _id: ObjectId,
+  ownerId: ObjectId | string,
+  attempts: Date[],
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ ownerId: 1 }`, `{ attempts: 1 }`
+
+### 3.7.4 `listingAuditEvents`
+
+Submission and listing-state audit history.
+
+```ts
+{
+  _id: ObjectId,
+  propertyId: ObjectId | string,
+  actorId: ObjectId | string,
+  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed",
+  fromStatus?: ListingState,
+  toStatus?: ListingState,
+  version: number,
+  reasonCodes: string[],
+  correlationId?: string,
+  createdAt: Date
+}
+```
+
+Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ actorId: 1, createdAt: -1 }`, `{ action: 1 }`
+
+`automated_check_completed`, `state_transition_rejected`, and submission `state_transitioned` records store the applicable safe reason codes. Audit entries do not store exact address data, fingerprint material, IP/device hashes, provider secrets, or internal evidence blobs.
 
 ### 3.8 `propertyVersions`
 

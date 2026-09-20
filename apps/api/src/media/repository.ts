@@ -38,11 +38,15 @@ export type MediaCreateInput = Omit<
 
 export type CreateMediaResult =
   | { ok: true; asset: StoredMediaAsset }
-  | { ok: false; reason: 'max_photos_exceeded' | 'provider_asset_conflict' };
+  | { ok: false; reason: 'max_photos_exceeded' | 'provider_asset_conflict' | 'invalid_state' };
 
 export type ReorderMediaResult =
   | { ok: true; assets: StoredMediaAsset[]; orderVersion: number }
-  | { ok: false; reason: 'not_found_or_forbidden' | 'version_conflict'; currentVersion?: number };
+  | {
+      ok: false;
+      reason: 'not_found_or_forbidden' | 'version_conflict' | 'invalid_state';
+      currentVersion?: number;
+    };
 
 export interface MediaListSnapshot {
   assets: StoredMediaAsset[];
@@ -51,7 +55,7 @@ export interface MediaListSnapshot {
 
 export type DeleteMarkResult =
   | { ok: true; asset: StoredMediaAsset; alreadyDeleted: boolean }
-  | { ok: false; reason: 'not_found_or_forbidden' };
+  | { ok: false; reason: 'not_found_or_forbidden' | 'invalid_state' };
 
 export interface DeleteIdempotencyStoredResult {
   status: number;
@@ -117,3 +121,10 @@ export interface MediaRepository {
 }
 
 export const activeMediaStatuses = ['ready', 'delete_pending'] as const;
+
+export class MediaListingStateConflictError extends Error {
+  constructor() {
+    super('Listing media can only be changed on drafts');
+    this.name = 'MediaListingStateConflictError';
+  }
+}
