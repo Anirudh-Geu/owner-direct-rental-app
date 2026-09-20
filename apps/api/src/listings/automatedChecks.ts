@@ -94,7 +94,7 @@ export class DeterministicAutomatedListingCheckProvider
     if (input.duplicateSignals.exactFingerprintMatches > 0) {
       reasonCodes.add('duplicate_listing_signal');
     }
-    if (input.duplicateSignals.ownerDraftSubmissionsLastHour >= 5) {
+    if (input.duplicateSignals.recentSubmissionAttemptsLastHour >= 5) {
       reasonCodes.add('repeated_submission_signal');
     }
 
@@ -123,7 +123,7 @@ export class DeterministicAutomatedListingCheckProvider
         missingFieldKeys: missingFields.map((field) => field.key),
         guidedPhotoLabels: [...labels],
         exactFingerprintMatches: input.duplicateSignals.exactFingerprintMatches,
-        ownerDraftSubmissionsLastHour: input.duplicateSignals.ownerDraftSubmissionsLastHour,
+        recentSubmissionAttemptsLastHour: input.duplicateSignals.recentSubmissionAttemptsLastHour,
       },
     };
   }

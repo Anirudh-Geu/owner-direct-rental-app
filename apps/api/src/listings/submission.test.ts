@@ -25,8 +25,8 @@ const env = parseEnvironment({
 });
 
 const createSubmissionTestApp = () => {
-  const listings = new InMemoryListingRepository();
   const media = new InMemoryMediaRepository();
+  const listings = new InMemoryListingRepository(media);
   return {
     app: createApp(
       env,

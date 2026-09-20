@@ -1,4 +1,5 @@
 import type {
+  AutomatedListingCheckProvider,
   AutomatedListingCheckDecision,
   AutomatedListingCheckReasonCode,
   ListingCategory,
@@ -81,7 +82,7 @@ export interface ListingFingerprintInput {
 
 export interface ListingDuplicateSignals {
   exactFingerprintMatches: number;
-  ownerDraftSubmissionsLastHour: number;
+  recentSubmissionAttemptsLastHour: number;
 }
 
 export type ListingSubmissionStoredResult =
@@ -117,23 +118,18 @@ export interface ListingRepository {
     draft: ListingDraftData;
     category: ListingCategory;
   }): Promise<ListingDraftUpdateResult>;
-  getDuplicateSignals(input: {
-    listingId: string;
-    ownerId: string;
-    fingerprint: ListingFingerprintInput;
-    now: Date;
-  }): Promise<ListingDuplicateSignals>;
   submitListing(input: {
     ownerId: string;
     listingId: string;
     idempotencyKey: string;
     requestFingerprint: string;
     expectedVersion: number;
-    declaration: PublisherDeclarationInput;
-    checkRun: AutomatedCheckRunInput;
-    fingerprint: ListingFingerprintInput;
-    finalStatus: Extract<ListingState, 'live' | 'manual_review'> | 'draft';
-    storedResult: ListingSubmissionStoredResult;
+    declaration: Omit<
+      PublisherDeclarationInput,
+      'propertyId' | 'publisherRole' | 'declaredNoBrokerage'
+    >;
+    checkProvider: AutomatedListingCheckProvider;
+    fingerprintPepper: string;
     correlationId?: string;
   }): Promise<ListingSubmissionPersistResult>;
 }

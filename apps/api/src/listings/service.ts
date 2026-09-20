@@ -1,20 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { Environment } from '@rental/config';
 import {
-  currentPublisherDeclaration,
   getMissingListingRequiredFields,
   type AutomatedListingCheckProvider,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
   type ListingRequiredFieldSource,
-  type ListingSubmissionResult,
   type OwnerListingDto,
   type PublisherDeclarationAcceptanceRequest,
   type PublisherRole,
 } from '@rental/contracts';
-import { hashSensitiveValue, opaqueId } from '../auth/hash.js';
+import { hashSensitiveValue } from '../auth/hash.js';
 import { AppError } from '../errors.js';
-import type { MediaRepository } from '../media/repository.js';
 import type { AuthenticatedUser } from '../types.js';
 import { DeterministicAutomatedListingCheckProvider } from './automatedChecks.js';
 import type { ListingDraftData, ListingRepository, StoredListing } from './repository.js';
@@ -22,7 +19,6 @@ import type { ListingDraftData, ListingRepository, StoredListing } from './repos
 export class ListingService {
   constructor(
     private readonly repository: ListingRepository,
-    private readonly media: MediaRepository,
     private readonly env: Environment,
     private readonly checkProvider: AutomatedListingCheckProvider =
       new DeterministicAutomatedListingCheckProvider(),
@@ -104,90 +100,22 @@ export class ListingService {
       });
     }
 
-    const listing = await this.getOwnedListing(user, listingId);
-    const media = await this.media.listActiveForListing(listing.id, user.id);
     const now = new Date();
-    const fieldSource = toRequiredFieldSource(listing, {
-      publisherDeclarationAccepted: input.declarationAccepted,
-      termsAccepted: input.termsAccepted,
-      guidedPhotoLabels: media.map((asset) => asset.guidedLabel).filter(Boolean) as string[],
-    });
-    const fingerprint = fingerprintForListing(listing, now);
-    const duplicateSignals = await this.repository.getDuplicateSignals({
-      listingId: listing.id,
-      ownerId: user.id,
-      fingerprint,
-      now,
-    });
-    const check = await this.checkProvider.run({
-      listing: {
-        ...fieldSource,
-        id: listing.id,
-        ownerId: listing.ownerId,
-        version: listing.version,
-        status: listing.status,
-      },
-      media: media.map((asset) => ({
-        id: asset.id,
-        ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
-        width: asset.width,
-        height: asset.height,
-        bytes: asset.bytes,
-      })),
-      duplicateSignals,
-    });
-
-    const checkRunId = opaqueId();
-    const finalStatus =
-      check.decision === 'passed_publish'
-        ? 'live'
-        : check.decision === 'manual_review'
-          ? 'manual_review'
-          : 'draft';
-    const baseResult: ListingSubmissionResult = {
-      listingId: listing.id,
-      status: finalStatus,
-      version: finalStatus === 'draft' ? listing.version : listing.version + 1,
-      manualReviewRequired: finalStatus === 'manual_review',
-      reasonCodes: check.reasonCodes,
-      messages: check.messages,
-      checkRunId,
-      submittedAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-    };
-    const storedResult =
-      finalStatus === 'draft'
-        ? {
-            ok: false as const,
-            status: 400,
-            code: 'VALIDATION_FAILED' as const,
-            message: 'Listing requires changes before submission',
-            details: baseResult,
-          }
-        : {
-            ok: true as const,
-            status: 200,
-            data: baseResult,
-          };
-
     const persisted = await this.repository.submitListing({
       ownerId: user.id,
-      listingId: listing.id,
+      listingId,
       idempotencyKey,
       requestFingerprint: submissionRequestFingerprint({
         ownerId: user.id,
-        listingId: listing.id,
+        listingId,
         body: input,
       }),
       expectedVersion: input.version,
       declaration: {
         userId: user.id,
-        propertyId: listing.id,
-        publisherRole: listing.publisherRole,
         declarationTextVersion: this.env.LISTING_DECLARATION_VERSION,
-        declarationTextHash: hashText(currentPublisherDeclaration.text),
+        declarationTextHash: hashText(this.env.LISTING_DECLARATION_TEXT),
         declaredAge18: Boolean(user.age18DeclaredAt),
-        declaredNoBrokerage: listing.draft.zeroBrokerageClaimed === true,
         termsVersion: this.env.LEGAL_TERMS_VERSION,
         acceptedAt: now,
         ...(requestContext.ipAddress
@@ -197,19 +125,11 @@ export class ListingService {
           ? { deviceHash: hashSensitiveValue(requestContext.deviceId, this.env.PHONE_HASH_PEPPER) }
           : {}),
       },
-      checkRun: {
-        propertyId: listing.id,
-        triggeredBy: user.id,
-        trigger: 'submit',
-        result: check.decision,
-        reasonCodes: check.reasonCodes,
-        evidence: check.evidence,
-        messages: check.messages,
-        createdAt: now,
-      },
-      fingerprint,
-      finalStatus,
-      storedResult,
+      checkProvider: this.checkProvider,
+      fingerprintPepper:
+        this.env.LISTING_FINGERPRINT_PEPPER ??
+        this.env.PHONE_HASH_PEPPER ??
+        'test-listing-fingerprint-pepper',
       ...(requestContext.correlationId ? { correlationId: requestContext.correlationId } : {}),
     });
     if (!persisted.ok) {
@@ -366,51 +286,7 @@ const submissionRequestFingerprint = (input: {
     )
     .digest('hex');
 
-const fingerprintForListing = (listing: StoredListing, createdAt: Date) => {
-  const draft = listing.draft;
-  const address = [
-    draft.location?.address?.addressLine1,
-    draft.location?.address?.addressLine2,
-    draft.location?.address?.locality,
-    draft.location?.address?.city,
-    draft.location?.address?.postalCode,
-  ]
-    .filter((value): value is string => typeof value === 'string')
-    .map(normalizeText)
-    .join('|');
-  const content = [draft.title, draft.location?.publicLocationLabel, draft.cost?.baseRentRupees]
-    .map((value) => normalizeText(String(value ?? '')))
-    .join('|');
-  const unit = [
-    listing.category,
-    draft.details?.bhk,
-    draft.details?.roomCount,
-    draft.details?.floor,
-    draft.details?.roomType,
-    draft.details?.sharingCount,
-    draft.details?.availabilityDate,
-  ]
-    .map((value) => normalizeText(String(value ?? '')))
-    .join('|');
-  return {
-    listingId: listing.id,
-    ownerId: listing.ownerId,
-    category: listing.category,
-    normalizedAddressHash: hashText(address),
-    contentFingerprintHash: hashText(content),
-    unitFingerprintHash: hashText(unit),
-    createdAt,
-  };
-};
-
 const hashText = (value: string) => createHash('sha256').update(value).digest('hex');
-const normalizeText = (value: string) =>
-  value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 
 const stableJson = (value: unknown): string => {
   if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;

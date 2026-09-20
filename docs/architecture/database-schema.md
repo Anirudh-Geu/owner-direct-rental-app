@@ -128,6 +128,7 @@ Indexes:
   },
   zeroBrokerageClaimed: boolean,
   declarationId?: ObjectId,
+  mediaMutationVersion?: number,
   location: {
     point: { type: "Point", coordinates: [number, number] },
     approximatePoint: { type: "Point", coordinates: [number, number] },
@@ -240,7 +241,7 @@ Indexes:
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs.
 
 ### 3.6 `publisherDeclarations`
 
@@ -306,11 +307,11 @@ Durable idempotency records for `POST /api/v1/listings/:id/submit`.
 
 Indexes: unique `{ key: 1 }`, `{ ownerId: 1, listingId: 1, updatedAt: -1 }`
 
-The request fingerprint covers owner, listing, endpoint, method, and the accepted declaration request. Same-key replays with the same fingerprint return the stored result; same-key reuse with a different fingerprint returns `IDEMPOTENCY_CONFLICT`.
+The request fingerprint covers owner, listing, endpoint, method, and the accepted declaration request. Same-key replays with the same fingerprint return stored success and stored non-retryable errors. Retryable validation failures such as missing required ready photos persist automated-check and audit attempt records but do not leave a permanent submission idempotency result, so the same key/request can be retried after the authoritative media/listing snapshot is corrected. Same-key reuse with a different stored fingerprint returns `IDEMPOTENCY_CONFLICT`.
 
 ### 3.7.2 `listingFingerprintGuards`
 
-Normalized duplicate-signal guard records. Sensitive address comparison material is hashed; raw exact address values are not stored here.
+Normalized duplicate-signal guard records. Sensitive address comparison material is HMAC-SHA-256 hashed with `LISTING_FINGERPRINT_PEPPER` and explicit `address`, `content`, and `unit` domain separation; raw exact address values and plain low-entropy SHA-256 address hashes are not stored here.
 
 ```ts
 {
@@ -326,9 +327,49 @@ Normalized duplicate-signal guard records. Sensitive address comparison material
 }
 ```
 
-Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, `{ normalizedAddressHash: 1, contentFingerprintHash: 1, unitFingerprintHash: 1 }`
+Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, unique `{ normalizedAddressHash: 1, contentFingerprintHash: 1, unitFingerprintHash: 1 }`
 
 The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions to manual review rather than exposing exact address data or permanently blocking legitimate units.
+
+### 3.7.3 `listingSubmissionAttemptCounters`
+
+Deterministic owner/hour counters for repeated-submission signals, including failed validation attempts.
+
+```ts
+{
+  _id: ObjectId,
+  ownerId: ObjectId | string,
+  bucketStartAt: Date,
+  count: number,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ ownerId: 1, bucketStartAt: 1 }`, `{ ownerId: 1 }`, `{ bucketStartAt: 1 }`
+
+### 3.7.4 `listingAuditEvents`
+
+Submission and listing-state audit history.
+
+```ts
+{
+  _id: ObjectId,
+  propertyId: ObjectId | string,
+  actorId: ObjectId | string,
+  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed",
+  fromStatus?: ListingState,
+  toStatus?: ListingState,
+  version: number,
+  reasonCodes: string[],
+  correlationId?: string,
+  createdAt: Date
+}
+```
+
+Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ actorId: 1, createdAt: -1 }`, `{ action: 1 }`
+
+`automated_check_completed`, `state_transition_rejected`, and submission `state_transitioned` records store the applicable safe reason codes. Audit entries do not store exact address data, fingerprint material, IP/device hashes, provider secrets, or internal evidence blobs.
 
 ### 3.8 `propertyVersions`
 

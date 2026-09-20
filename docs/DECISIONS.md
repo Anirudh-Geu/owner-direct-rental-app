@@ -28,6 +28,7 @@ These decisions are the current planning baseline unless explicitly changed late
 | Q-018 Monthly production budget | Set initial infrastructure budget target to INR 5,000 per month. Generate alerts at 50%, 75%, 90%, and 100% of configured provider budgets. Add a configurable emergency spending ceiling and abuse controls for OTP, maps, and media. Do not silently disable critical services when a limit is reached. |
 | Q-019 Videos | Use photo-only public listings initially, with a video-ready database and provider interface only if it does not expose hidden or unused upload functionality. Do not expose video upload in the first public release. This is an intentional product decision for cost, moderation, and weak-network performance. |
 | Q-020 Moderation reasons and reports | Use the standardized listing decisions and report categories defined in the SRS and schema. "Other" requires moderator notes. |
+| Q-021 Listing duplicate fingerprints | Listing duplicate protection must not store plain SHA-256 hashes of low-entropy address data. Use `LISTING_FINGERPRINT_PEPPER` with HMAC-SHA-256 and explicit domain separation for address, content, and unit fingerprints. Distinct units at the same property must remain eligible for separate publication while exact duplicates route to manual review. |
 
 ## Low-Friction Posting Decision
 

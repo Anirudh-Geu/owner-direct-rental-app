@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
-import { InMemoryListingRepository } from '../listings/memoryRepository.js';
+import { getListingModels, MongooseListingRepository } from '../listings/mongooseRepository.js';
 import { FakeMediaProvider } from './fakeProvider.js';
 import { getMediaModels, MongooseMediaRepository } from './mongooseRepository.js';
 
@@ -38,7 +38,7 @@ let replSet: MongoMemoryReplSet | undefined;
 const createMongoMediaTestApp = (
   mediaRepository = new MongooseMediaRepository(),
 ) => {
-  const listingRepository = new InMemoryListingRepository();
+  const listingRepository = new MongooseListingRepository();
   const provider = new FakeMediaProvider({
     ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
     maxBytes: env.MEDIA_MAX_BYTES,
@@ -203,19 +203,25 @@ beforeAll(async () => {
   });
   await mongoose.connect(replSet.getUri('media-concurrency'));
   const models = getMediaModels();
+  const listingModels = getListingModels();
   await Promise.all([
     models.MediaAsset.syncIndexes(),
     models.MediaListingState.syncIndexes(),
     models.MediaDeleteIdempotency.syncIndexes(),
+    listingModels.Property.syncIndexes(),
+    listingModels.ListingAuditEvent.syncIndexes(),
   ]);
 }, 300_000);
 
 beforeEach(async () => {
   const models = getMediaModels();
+  const listingModels = getListingModels();
   await Promise.all([
     models.MediaAsset.deleteMany({}),
     models.MediaListingState.deleteMany({}),
     models.MediaDeleteIdempotency.deleteMany({}),
+    listingModels.Property.deleteMany({}),
+    listingModels.ListingAuditEvent.deleteMany({}),
   ]);
 });
 

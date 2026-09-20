@@ -2,13 +2,20 @@ import mongoose, { Schema, Types, model, type Model } from 'mongoose';
 import {
   listingCategories,
   listingStates,
+  type AutomatedListingCheckReasonCode,
+  type ListingRequiredFieldSource,
+  type ListingSubmissionResult,
   type ListingCategory,
   type ListingState,
   type PublisherRole,
 } from '@rental/contracts';
+import { opaqueId } from '../auth/hash.js';
+import { getMediaModels, toStoredMediaAsset } from '../media/mongooseRepository.js';
+import { fingerprintForListing } from './fingerprints.js';
 import type {
   ListingDraftData,
   ListingRepository,
+  ListingDuplicateSignals,
   ListingSubmissionStoredResult,
   StoredListing,
 } from './repository.js';
@@ -104,6 +111,15 @@ interface ListingFingerprintGuardDocument {
   updatedAt: Date;
 }
 
+interface ListingSubmissionAttemptCounterDocument {
+  _id: Types.ObjectId;
+  ownerId: string;
+  bucketStartAt: Date;
+  count: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface ReviewDecisionDocument {
   _id: Types.ObjectId;
   targetType: 'property' | 'media' | 'report' | 'appeal' | 'user';
@@ -140,6 +156,7 @@ interface ListingAuditEventDocument {
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
+  reasonCodes: AutomatedListingCheckReasonCode[];
   correlationId?: string;
   createdAt: Date;
 }
@@ -296,7 +313,18 @@ listingFingerprintGuardSchema.index({
   normalizedAddressHash: 1,
   contentFingerprintHash: 1,
   unitFingerprintHash: 1,
-});
+}, { unique: true });
+
+const listingSubmissionAttemptCounterSchema =
+  new Schema<ListingSubmissionAttemptCounterDocument>(
+    {
+      ownerId: { type: String, required: true, index: true },
+      bucketStartAt: { type: Date, required: true, index: true },
+      count: { type: Number, required: true, min: 0 },
+    },
+    { timestamps: true, collection: 'listingSubmissionAttemptCounters' },
+  );
+listingSubmissionAttemptCounterSchema.index({ ownerId: 1, bucketStartAt: 1 }, { unique: true });
 
 const reviewDecisionSchema = new Schema<ReviewDecisionDocument>(
   {
@@ -324,6 +352,7 @@ const listingAuditEventSchema = new Schema<ListingAuditEventDocument>(
     fromStatus: { type: String, enum: listingStates },
     toStatus: { type: String, enum: listingStates },
     version: { type: Number, required: true },
+    reasonCodes: { type: [String], default: [] },
     correlationId: String,
     createdAt: { type: Date, required: true, default: Date.now },
   },
@@ -361,6 +390,14 @@ export const getListingModels = () => ({
       'ListingFingerprintGuard',
       listingFingerprintGuardSchema,
     ),
+  ListingSubmissionAttemptCounter:
+    (mongoose.models.ListingSubmissionAttemptCounter as
+      | Model<ListingSubmissionAttemptCounterDocument>
+      | undefined) ??
+    model<ListingSubmissionAttemptCounterDocument>(
+      'ListingSubmissionAttemptCounter',
+      listingSubmissionAttemptCounterSchema,
+    ),
   ReviewDecision:
     (mongoose.models.ReviewDecision as Model<ReviewDecisionDocument> | undefined) ??
     model<ReviewDecisionDocument>('ReviewDecision', reviewDecisionSchema),
@@ -371,6 +408,7 @@ export const getListingModels = () => ({
 
 export class MongooseListingRepository implements ListingRepository {
   private readonly models = getListingModels();
+  private readonly mediaModels = getMediaModels();
 
   constructor(
     private readonly faults: {
@@ -470,23 +508,6 @@ export class MongooseListingRepository implements ListingRepository {
     return { ok: true as const, listing: toStoredListing(record) };
   }
 
-  async getDuplicateSignals(input: Parameters<ListingRepository['getDuplicateSignals']>[0]) {
-    const hourStart = new Date(input.now.getTime() - 60 * 60 * 1000);
-    const [exactFingerprintMatches, ownerDraftSubmissionsLastHour] = await Promise.all([
-      this.models.ListingFingerprintGuard.countDocuments({
-        listingId: { $ne: input.listingId },
-        normalizedAddressHash: input.fingerprint.normalizedAddressHash,
-        contentFingerprintHash: input.fingerprint.contentFingerprintHash,
-        unitFingerprintHash: input.fingerprint.unitFingerprintHash,
-      }),
-      this.models.Property.countDocuments({
-        ownerId: input.ownerId,
-        submittedAt: { $gte: hourStart },
-      }),
-    ]);
-    return { exactFingerprintMatches, ownerDraftSubmissionsLastHour };
-  }
-
   async submitListing(input: Parameters<ListingRepository['submitListing']>[0]) {
     if (!Types.ObjectId.isValid(input.listingId)) {
       return {
@@ -520,26 +541,10 @@ export class MongooseListingRepository implements ListingRepository {
         return { ok: false as const, reason: 'in_progress' as const };
       }
 
-      await this.models.ListingSubmissionIdempotency.create(
-        [
-          {
-            key: input.idempotencyKey,
-            ownerId: input.ownerId,
-            listingId: input.listingId,
-            requestFingerprint: input.requestFingerprint,
-            status: 'in_progress',
-          },
-        ],
-        { session, ordered: true },
-      );
-
       const current = await this.models.Property.findById(input.listingId)
         .session(session)
         .lean<PropertyDocument | null>();
-      let stored = input.storedResult;
-      let checkRunId = input.storedResult.ok
-        ? input.storedResult.data.checkRunId
-        : String(input.checkRun.createdAt.getTime());
+      let stored: ListingSubmissionStoredResult;
 
       if (!current || current.ownerId !== input.ownerId) {
         stored = {
@@ -565,8 +570,115 @@ export class MongooseListingRepository implements ListingRepository {
           details: { expectedVersion: current.version, receivedVersion: input.expectedVersion },
         };
       } else {
+        await this.models.ListingSubmissionIdempotency.create(
+          [
+            {
+              key: input.idempotencyKey,
+              ownerId: input.ownerId,
+              listingId: input.listingId,
+              requestFingerprint: input.requestFingerprint,
+              status: 'in_progress',
+            },
+          ],
+          { session, ordered: true },
+        );
+
+        const now = input.declaration.acceptedAt;
+        const priorAttempts = await this.incrementSubmissionAttemptCounter(
+          input.ownerId,
+          now,
+          session,
+        );
+        const readyMedia = await this.listReadyMediaForSubmission(
+          input.listingId,
+          input.ownerId,
+          session,
+        );
+        const storedCurrent = toStoredListing(current);
+        const listingForCheck = {
+          ...toRequiredFieldSource(storedCurrent, {
+            publisherDeclarationAccepted: true,
+            termsAccepted: true,
+            guidedPhotoLabels: readyMedia
+              .map((asset) => asset.guidedLabel)
+              .filter(Boolean) as string[],
+          }),
+          id: input.listingId,
+          ownerId: input.ownerId,
+          version: current.version,
+          status: current.status,
+        };
+        const mediaForCheck = readyMedia.map((asset) => ({
+          id: asset.id,
+          ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+          width: asset.width,
+          height: asset.height,
+          bytes: asset.bytes,
+        }));
+        const preliminaryCheck = await input.checkProvider.run({
+          listing: listingForCheck,
+          media: mediaForCheck,
+          duplicateSignals: {
+            exactFingerprintMatches: 0,
+            recentSubmissionAttemptsLastHour: priorAttempts,
+          },
+        });
+        const duplicateSignals =
+          preliminaryCheck.decision === 'changes_required'
+            ? { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: priorAttempts }
+            : await this.reserveOrDetectDuplicateFingerprint(
+                fingerprintForListing(storedCurrent, now, input.fingerprintPepper),
+                session,
+              );
+        const check =
+          preliminaryCheck.decision === 'changes_required'
+            ? preliminaryCheck
+            : await input.checkProvider.run({
+                listing: listingForCheck,
+                media: mediaForCheck,
+                duplicateSignals: {
+                  exactFingerprintMatches: duplicateSignals.exactFingerprintMatches,
+                  recentSubmissionAttemptsLastHour: priorAttempts,
+                },
+              });
+        const checkRunId = opaqueId();
+        const finalStatus: Extract<ListingState, 'draft' | 'live' | 'manual_review'> =
+          check.decision === 'passed_publish'
+            ? 'live'
+            : check.decision === 'manual_review'
+              ? 'manual_review'
+              : 'draft';
+        const baseResult: ListingSubmissionResult = {
+          listingId: input.listingId,
+          status: finalStatus,
+          version: finalStatus === 'draft' ? current.version : current.version + 1,
+          manualReviewRequired: finalStatus === 'manual_review',
+          reasonCodes: check.reasonCodes,
+          messages: check.messages,
+          checkRunId,
+          submittedAt: now.toISOString(),
+          updatedAt: now.toISOString(),
+        };
+        stored =
+          finalStatus === 'draft'
+            ? {
+                ok: false,
+                status: 400,
+                code: 'VALIDATION_FAILED',
+                message: 'Listing requires changes before submission',
+                details: baseResult,
+              }
+            : { ok: true, status: 200, data: baseResult };
+
         const [declaration] = await this.models.PublisherDeclaration.create(
-          [input.declaration],
+          [
+            {
+              ...input.declaration,
+              propertyId: input.listingId,
+              publisherRole: current.publisherRole,
+              declaredNoBrokerage: current.draft.zeroBrokerageClaimed === true,
+            },
+          ],
           { session, ordered: true },
         );
         if (!declaration) throw new Error('Publisher declaration creation failed');
@@ -574,27 +686,19 @@ export class MongooseListingRepository implements ListingRepository {
           [
             {
               runId: checkRunId,
-              ...input.checkRun,
+              propertyId: input.listingId,
+              triggeredBy: input.ownerId,
+              trigger: 'submit',
+              result: check.decision,
+              reasonCodes: check.reasonCodes,
+              evidence: check.evidence,
+              messages: check.messages,
+              createdAt: now,
             },
           ],
           { session, ordered: true },
         );
         if (!checkRun) throw new Error('Automated check creation failed');
-        checkRunId = checkRun.runId;
-        await this.models.ListingFingerprintGuard.updateOne(
-          { listingId: input.fingerprint.listingId },
-          {
-            $set: {
-              ownerId: input.fingerprint.ownerId,
-              category: input.fingerprint.category,
-              normalizedAddressHash: input.fingerprint.normalizedAddressHash,
-              contentFingerprintHash: input.fingerprint.contentFingerprintHash,
-              unitFingerprintHash: input.fingerprint.unitFingerprintHash,
-            },
-            $setOnInsert: { listingId: input.fingerprint.listingId },
-          },
-          { session, upsert: true },
-        );
 
         await this.models.ListingAuditEvent.create(
           [
@@ -605,6 +709,7 @@ export class MongooseListingRepository implements ListingRepository {
               fromStatus: 'draft',
               toStatus: 'draft',
               version: current.version,
+              reasonCodes: [],
               correlationId: input.correlationId,
             },
             {
@@ -612,15 +717,16 @@ export class MongooseListingRepository implements ListingRepository {
               actorId: input.ownerId,
               action: 'automated_check_completed',
               fromStatus: 'draft',
-              toStatus: input.finalStatus === 'draft' ? 'draft' : 'automated_check',
+              toStatus: finalStatus === 'draft' ? 'draft' : 'automated_check',
               version: current.version,
+              reasonCodes: check.reasonCodes,
               correlationId: input.correlationId,
             },
           ],
           { session, ordered: true },
         );
 
-        if (input.finalStatus === 'draft') {
+        if (finalStatus === 'draft') {
           await this.models.ListingAuditEvent.create(
             [
               {
@@ -630,6 +736,7 @@ export class MongooseListingRepository implements ListingRepository {
                 fromStatus: 'draft',
                 toStatus: 'draft',
                 version: current.version,
+                reasonCodes: check.reasonCodes,
                 correlationId: input.correlationId,
               },
             ],
@@ -645,11 +752,11 @@ export class MongooseListingRepository implements ListingRepository {
             },
             {
               $set: {
-                status: input.finalStatus,
+                status: finalStatus,
                 declarationId: declaration._id.toString(),
                 latestAutomatedCheckRunId: checkRun._id.toString(),
-                submittedAt: input.declaration.acceptedAt,
-                ...(input.finalStatus === 'live' ? { liveAt: input.declaration.acceptedAt } : {}),
+                submittedAt: now,
+                ...(finalStatus === 'live' ? { liveAt: now } : {}),
               },
               $inc: { version: 1 },
             },
@@ -673,6 +780,7 @@ export class MongooseListingRepository implements ListingRepository {
                   fromStatus: 'draft',
                   toStatus: 'automated_check',
                   version: current.version,
+                  reasonCodes: check.reasonCodes,
                   correlationId: input.correlationId,
                 },
                 {
@@ -682,6 +790,7 @@ export class MongooseListingRepository implements ListingRepository {
                   fromStatus: 'automated_check',
                   toStatus: updated.status,
                   version: updated.version,
+                  reasonCodes: check.reasonCodes,
                   correlationId: input.correlationId,
                 },
               ],
@@ -702,16 +811,107 @@ export class MongooseListingRepository implements ListingRepository {
         }
       }
 
-      await this.models.ListingSubmissionIdempotency.updateOne(
-        { key: input.idempotencyKey, ownerId: input.ownerId, listingId: input.listingId },
-        { $set: { status: 'stored', result: stored } },
-        { session },
-      );
+      if (stored.ok || stored.code !== 'VALIDATION_FAILED') {
+        const update = await this.models.ListingSubmissionIdempotency.updateOne(
+          { key: input.idempotencyKey, ownerId: input.ownerId, listingId: input.listingId },
+          { $set: { status: 'stored', result: stored } },
+          { session },
+        );
+        if (update.matchedCount === 0) {
+          await this.models.ListingSubmissionIdempotency.create(
+            [
+              {
+                key: input.idempotencyKey,
+                ownerId: input.ownerId,
+                listingId: input.listingId,
+                requestFingerprint: input.requestFingerprint,
+                status: 'stored',
+                result: stored,
+              },
+            ],
+            { session, ordered: true },
+          );
+        }
+      } else {
+        await this.models.ListingSubmissionIdempotency.deleteOne(
+          { key: input.idempotencyKey, ownerId: input.ownerId, listingId: input.listingId },
+          { session },
+        );
+      }
       if (this.faults.failSubmitBeforeIdempotencyStore?.()) {
         throw new Error('Injected listing submission finalization fault');
       }
       return { ok: true as const, stored };
     });
+  }
+
+  private async listReadyMediaForSubmission(
+    listingId: string,
+    ownerId: string,
+    session: mongoose.ClientSession,
+  ) {
+    const records = await this.mediaModels.MediaAsset.find({
+      listingId,
+      ownerId,
+      status: 'ready',
+    })
+      .sort({ sortOrder: 1, createdAt: 1 })
+      .session(session)
+      .lean<Parameters<typeof toStoredMediaAsset>[0][]>();
+    return records.map(toStoredMediaAsset);
+  }
+
+  private async incrementSubmissionAttemptCounter(
+    ownerId: string,
+    now: Date,
+    session: mongoose.ClientSession,
+  ) {
+    const bucketStartAt = new Date(now);
+    bucketStartAt.setMinutes(0, 0, 0);
+    const counter = await this.models.ListingSubmissionAttemptCounter.findOneAndUpdate(
+      { ownerId, bucketStartAt },
+      { $inc: { count: 1 }, $setOnInsert: { ownerId, bucketStartAt } },
+      { new: true, upsert: true, session },
+    ).lean<Pick<ListingSubmissionAttemptCounterDocument, 'count'> | null>();
+    return Math.max((counter?.count ?? 1) - 1, 0);
+  }
+
+  private async reserveOrDetectDuplicateFingerprint(
+    fingerprint: ReturnType<typeof fingerprintForListing>,
+    session: mongoose.ClientSession,
+  ): Promise<ListingDuplicateSignals> {
+    const existingForListing = await this.models.ListingFingerprintGuard.findOne({
+      listingId: fingerprint.listingId,
+    })
+      .session(session)
+      .lean<ListingFingerprintGuardDocument | null>();
+    if (existingForListing) {
+      return { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 };
+    }
+    const existingDuplicate = await this.models.ListingFingerprintGuard.exists({
+      listingId: { $ne: fingerprint.listingId },
+      normalizedAddressHash: fingerprint.normalizedAddressHash,
+      contentFingerprintHash: fingerprint.contentFingerprintHash,
+      unitFingerprintHash: fingerprint.unitFingerprintHash,
+    }).session(session);
+    if (existingDuplicate) {
+      return { exactFingerprintMatches: 1, recentSubmissionAttemptsLastHour: 0 };
+    }
+
+    await this.models.ListingFingerprintGuard.create(
+      [
+        {
+          listingId: fingerprint.listingId,
+          ownerId: fingerprint.ownerId,
+          category: fingerprint.category,
+          normalizedAddressHash: fingerprint.normalizedAddressHash,
+          contentFingerprintHash: fingerprint.contentFingerprintHash,
+          unitFingerprintHash: fingerprint.unitFingerprintHash,
+        },
+      ],
+      { session, ordered: true },
+    );
+    return { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 };
   }
 
   private async withRetryableTransaction<T>(work: (session: mongoose.ClientSession) => Promise<T>) {
@@ -765,6 +965,27 @@ const locationIndexFields = (draft: ListingDraftData): PropertyDocument['locatio
     ...(draft.location?.address?.city ? { city: draft.location.address.city } : {}),
     ...(draft.location?.address?.locality ? { locality: draft.location.address.locality } : {}),
   };
+};
+
+const toRequiredFieldSource = (
+  listing: StoredListing,
+  overrides: Partial<ListingRequiredFieldSource> = {},
+): ListingRequiredFieldSource => {
+  const source: ListingRequiredFieldSource = {
+    category: listing.category,
+    publisherRole: listing.publisherRole,
+    ...overrides,
+  };
+  if (listing.draft.title !== undefined) source.title = listing.draft.title;
+  if (listing.draft.location !== undefined) source.location = listing.draft.location;
+  if (listing.draft.cost !== undefined) source.cost = listing.draft.cost;
+  if (listing.draft.details !== undefined) source.details = listing.draft.details;
+  if (listing.draft.policies !== undefined) source.policies = listing.draft.policies;
+  if (listing.draft.amenities !== undefined) source.amenities = listing.draft.amenities;
+  if (listing.draft.zeroBrokerageClaimed !== undefined) {
+    source.zeroBrokerageClaimed = listing.draft.zeroBrokerageClaimed;
+  }
+  return source;
 };
 
 const isDuplicateKeyError = (error: unknown) =>

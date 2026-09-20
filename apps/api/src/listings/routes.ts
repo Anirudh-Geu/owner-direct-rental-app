@@ -29,10 +29,11 @@ export const createListingRouter = (
   provider: AuthenticationProvider,
   sessions: SessionService,
   repository: ListingRepository,
-  mediaRepository: MediaRepository,
+  _mediaRepository: MediaRepository,
 ) => {
+  void _mediaRepository;
   const router = Router();
-  const service = new ListingService(repository, mediaRepository, env);
+  const service = new ListingService(repository, env);
   const auth = authenticate(provider, sessions);
   const publisherGate = [
     auth,

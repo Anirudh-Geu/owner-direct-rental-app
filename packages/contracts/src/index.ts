@@ -257,7 +257,7 @@ export interface AutomatedListingCheckProvider {
     }[];
     duplicateSignals: {
       exactFingerprintMatches: number;
-      ownerDraftSubmissionsLastHour: number;
+      recentSubmissionAttemptsLastHour: number;
     };
   }): Promise<{
     decision: AutomatedListingCheckDecision;

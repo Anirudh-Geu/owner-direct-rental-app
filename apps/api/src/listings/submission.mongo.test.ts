@@ -8,7 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
-import { InMemoryMediaRepository } from '../media/memoryRepository.js';
+import { getMediaModels, MongooseMediaRepository } from '../media/mongooseRepository.js';
 import { getListingModels, MongooseListingRepository } from './mongooseRepository.js';
 
 const env = parseEnvironment({
@@ -32,17 +32,17 @@ let replSet: MongoMemoryReplSet | undefined;
 
 const createMongoSubmissionTestApp = (
   listingRepository = new MongooseListingRepository(),
+  mediaRepository = new MongooseMediaRepository(),
 ) => {
-  const media = new InMemoryMediaRepository();
   return {
     app: createApp(
       env,
       new DevelopmentAuthenticationProvider('test', true),
       new InMemoryAuthRepository(),
       listingRepository,
-      media,
+      mediaRepository,
     ),
-    media,
+    media: mediaRepository,
   };
 };
 
@@ -166,11 +166,16 @@ beforeAll(async () => {
   });
   await mongoose.connect(replSet.getUri('listing-submission'));
   const models = getListingModels();
-  await Promise.all(Object.values(models).map((model) => model.syncIndexes()));
+  const mediaModels = getMediaModels();
+  await Promise.all([
+    ...Object.values(models).map((model) => model.syncIndexes()),
+    ...Object.values(mediaModels).map((model) => model.syncIndexes()),
+  ]);
 }, 300_000);
 
 beforeEach(async () => {
   const models = getListingModels();
+  const mediaModels = getMediaModels();
   await Promise.all([
     models.Property.deleteMany({}),
     models.Unit.deleteMany({}),
@@ -180,6 +185,10 @@ beforeEach(async () => {
     models.ListingAuditEvent.deleteMany({}),
     models.ListingSubmissionIdempotency.deleteMany({}),
     models.ListingFingerprintGuard.deleteMany({}),
+    models.ListingSubmissionAttemptCounter.deleteMany({}),
+    mediaModels.MediaAsset.deleteMany({}),
+    mediaModels.MediaListingState.deleteMany({}),
+    mediaModels.MediaDeleteIdempotency.deleteMany({}),
   ]);
 });
 
@@ -290,5 +299,151 @@ describe('Phase 3C Mongo-backed listing submission transactions', () => {
     expect(idempotency).toBe(0);
     expect(auditEvents).toBe(1);
     expect(fingerprints).toBe(0);
+  });
+
+  it('allows retry with the same key after missing photos are corrected', async () => {
+    const context = createMongoSubmissionTestApp();
+    const auth = token('904');
+    const ownerId = await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth);
+
+    const missingPhotos = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-retry-media-904')
+      .send(submitBody(draft.version));
+    await attachRequiredPhotos(context, ownerId, draft.id);
+    const corrected = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-retry-media-904')
+      .send(submitBody(draft.version));
+    const idempotencyCount = await getListingModels().ListingSubmissionIdempotency.countDocuments({
+      key: 'mongo-submit-retry-media-904',
+    });
+
+    expect(missingPhotos.status).toBe(400);
+    expect(missingPhotos.body.error.details.reasonCodes).toContain('required_photos_missing');
+    expect(corrected.status).toBe(200);
+    expect(corrected.body.data.submission.status).toBe('live');
+    expect(idempotencyCount).toBe(1);
+  });
+
+  it('counts repeated failed submission attempts toward the deterministic threshold', async () => {
+    const context = createMongoSubmissionTestApp();
+    const auth = token('905');
+    await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth);
+
+    const responses = [];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      responses.push(
+        await request(context.app)
+          .post(`/api/v1/listings/${draft.id}/submit`)
+          .set('Authorization', auth)
+          .set('Idempotency-Key', `mongo-submit-repeated-${attempt}-905`)
+          .send(submitBody(draft.version)),
+      );
+    }
+    const checks = await getListingModels().AutomatedCheck.countDocuments({ propertyId: draft.id });
+
+    expect(responses.every((response) => response.status === 400)).toBe(true);
+    expect(responses[5]!.body.error.details.reasonCodes).toContain('repeated_submission_signal');
+    expect(checks).toBe(6);
+  });
+
+  it('routes one of two simultaneous identical listings to manual review', async () => {
+    const context = createMongoSubmissionTestApp();
+    const firstAuth = token('906');
+    const secondAuth = token('907');
+    const firstOwnerId = await activateOwner(context.app, firstAuth);
+    const secondOwnerId = await activateOwner(context.app, secondAuth);
+    const first = await createDraft(context, firstAuth, completeDraft('Twin flat'));
+    const second = await createDraft(context, secondAuth, completeDraft('Twin flat'));
+    await attachRequiredPhotos(context, firstOwnerId, first.id);
+    await attachRequiredPhotos(context, secondOwnerId, second.id);
+
+    const responses = await Promise.all([
+      request(context.app)
+        .post(`/api/v1/listings/${first.id}/submit`)
+        .set('Authorization', firstAuth)
+        .set('Idempotency-Key', 'mongo-submit-duplicate-a-906')
+        .send(submitBody(first.version)),
+      request(context.app)
+        .post(`/api/v1/listings/${second.id}/submit`)
+        .set('Authorization', secondAuth)
+        .set('Idempotency-Key', 'mongo-submit-duplicate-b-907')
+        .send(submitBody(second.version)),
+    ]);
+
+    const statuses = responses.map((response) => response.body.data.submission.status).sort();
+    expect(responses.every((response) => response.status === 200)).toBe(true);
+    expect(statuses).toEqual(['live', 'manual_review']);
+    expect(
+      responses.some((response) =>
+        response.body.data.submission.reasonCodes.includes('duplicate_listing_signal'),
+      ),
+    ).toBe(true);
+  });
+
+  it('persists safe reason codes on automated-check and transition audit events', async () => {
+    const context = createMongoSubmissionTestApp();
+    const auth = token('908');
+    const ownerId = await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth, completeDraft('Call 9999999999 for mongo flat'));
+    await attachRequiredPhotos(context, ownerId, draft.id);
+
+    const submitted = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-audit-reasons-908')
+      .send(submitBody(draft.version));
+    const audits = await getListingModels().ListingAuditEvent.find({
+      propertyId: draft.id,
+      action: { $in: ['automated_check_completed', 'state_transitioned'] },
+    }).lean<{ reasonCodes?: string[] }[]>();
+
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.data.submission.status).toBe('manual_review');
+    expect(audits.length).toBeGreaterThanOrEqual(2);
+    expect(audits.every((audit) => audit.reasonCodes?.includes('contact_info_in_text'))).toBe(true);
+  });
+
+  it('rejects a media reorder that attempts to commit after submission publishes', async () => {
+    let releaseReorder!: () => void;
+    const reorderCanContinue = new Promise<void>((resolve) => {
+      releaseReorder = resolve;
+    });
+    const mediaRepository = new MongooseMediaRepository({
+      beforeReorderCommit: () => reorderCanContinue,
+    });
+    const context = createMongoSubmissionTestApp(new MongooseListingRepository(), mediaRepository);
+    const auth = token('909');
+    const ownerId = await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth);
+    await attachRequiredPhotos(context, ownerId, draft.id);
+    const mediaList = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+
+    const orderedMediaIds = [...mediaList.body.data.results]
+      .reverse()
+      .map((asset: { id: string }) => asset.id);
+    const reorder = request(context.app)
+      .patch(`/api/v1/listings/${draft.id}/media/order`)
+      .set('Authorization', auth)
+      .send({ version: mediaList.body.data.orderVersion, orderedMediaIds });
+    const published = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-media-race-909')
+      .send(submitBody(draft.version));
+    releaseReorder();
+    const reordered = await reorder;
+
+    expect(published.status).toBe(200);
+    expect(published.body.data.submission.status).toBe('live');
+    expect(reordered.status).toBe(409);
+    expect(reordered.body.error.code).toBe('STATE_CONFLICT');
   });
 });

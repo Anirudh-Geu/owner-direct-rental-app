@@ -12,7 +12,11 @@ import type { Environment } from '@rental/config';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
 import type { ListingRepository, StoredListing } from '../listings/repository.js';
-import type { MediaRepository, StoredMediaAsset } from './repository.js';
+import {
+  MediaListingStateConflictError,
+  type MediaRepository,
+  type StoredMediaAsset,
+} from './repository.js';
 
 export class MediaService {
   constructor(
@@ -78,6 +82,9 @@ export class MediaService {
       this.env.MEDIA_MAX_PHOTOS_PER_LISTING,
     );
     if (!result.ok) {
+      if (result.reason === 'invalid_state') {
+        throw new AppError(409, 'STATE_CONFLICT', 'Listing media can only be changed on drafts');
+      }
       if (result.reason === 'provider_asset_conflict') {
         throw new AppError(400, 'UPLOAD_REJECTED', 'Uploaded asset is already attached');
       }
@@ -111,6 +118,9 @@ export class MediaService {
       expectedVersion: input.version,
     });
     if (!result.ok) {
+      if (result.reason === 'invalid_state') {
+        throw new AppError(409, 'STATE_CONFLICT', 'Listing media can only be changed on drafts');
+      }
       if (result.reason === 'version_conflict') {
         throw new AppError(
           409,
@@ -196,6 +206,11 @@ export class MediaService {
 
     const pending = await this.media.markDeletePending(mediaId, user.id, listing.id);
     if (!pending.ok) {
+      if (pending.reason === 'invalid_state') {
+        return storeAndThrow(
+          new AppError(409, 'STATE_CONFLICT', 'Listing media can only be changed on drafts'),
+        );
+      }
       return storeAndThrow(new AppError(404, 'NOT_FOUND', 'Media was not found'));
     }
     if (pending.alreadyDeleted) {
@@ -243,7 +258,15 @@ export class MediaService {
         idempotencyKey,
         result: { status: 200, ok: true, data: result },
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof MediaListingStateConflictError) {
+        await this.releaseDeleteKey(
+          idempotencyKey,
+          user.id,
+          'Listing left draft state before media deletion finalization',
+        );
+        throw new AppError(409, 'STATE_CONFLICT', 'Listing media can only be changed on drafts');
+      }
       await this.releaseDeleteKey(
         idempotencyKey,
         user.id,
