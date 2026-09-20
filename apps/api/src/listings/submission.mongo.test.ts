@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
 import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
+import { FakeMediaProvider } from '../media/fakeProvider.js';
 import { getMediaModels, MongooseMediaRepository } from '../media/mongooseRepository.js';
 import { getListingModels, MongooseListingRepository } from './mongooseRepository.js';
 
@@ -26,6 +27,10 @@ const env = parseEnvironment({
   OTP_IP_MAX_PER_WINDOW: '10',
   OTP_RESEND_COOLDOWN_MS: '1',
   LISTING_DECLARATION_VERSION: 'listing-declaration-2026-09-17',
+  CLOUDINARY_UPLOAD_FOLDER: 'test-listing-submission-media',
+  CLOUDINARY_SIGNATURE_TTL_SECONDS: '300',
+  MEDIA_MAX_BYTES: '1000',
+  MEDIA_MAX_PHOTOS_PER_LISTING: '8',
 });
 
 let replSet: MongoMemoryReplSet | undefined;
@@ -34,6 +39,10 @@ const createMongoSubmissionTestApp = (
   listingRepository = new MongooseListingRepository(),
   mediaRepository = new MongooseMediaRepository(),
 ) => {
+  const provider = new FakeMediaProvider({
+    ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
+    maxBytes: env.MEDIA_MAX_BYTES,
+  });
   return {
     app: createApp(
       env,
@@ -41,8 +50,10 @@ const createMongoSubmissionTestApp = (
       new InMemoryAuthRepository(),
       listingRepository,
       mediaRepository,
+      provider,
     ),
     media: mediaRepository,
+    provider,
   };
 };
 
@@ -149,6 +160,101 @@ const attachRequiredPhotos = async (
   }
 };
 
+const signPhoto = async (
+  context: ReturnType<typeof createMongoSubmissionTestApp>,
+  auth: string,
+  listingId: string,
+  guidedLabel: string,
+) => {
+  const signed = await request(context.app)
+    .post(`/api/v1/listings/${listingId}/media/sign`)
+    .set('Authorization', auth)
+    .send({ fileName: `${guidedLabel}.jpg`, mimeType: 'image/jpeg', sizeBytes: 900 });
+  expect(signed.status).toBe(200);
+  return signed.body.data.upload as {
+    publicId: string;
+    params: { timestamp: number; signature: string };
+  };
+};
+
+const completePhotoBody = (
+  context: ReturnType<typeof createMongoSubmissionTestApp>,
+  upload: Awaited<ReturnType<typeof signPhoto>>,
+  guidedLabel: string,
+) => {
+  const version = 123;
+  context.provider.seedResource({
+    publicId: upload.publicId,
+    version,
+    format: 'jpg',
+    mimeType: 'image/jpeg',
+    bytes: 900,
+    width: 1200,
+    height: 800,
+  });
+  return {
+    publicId: upload.publicId,
+    version,
+    signature: context.provider.uploadResponseSignature(upload.publicId, version),
+    signedUploadTimestamp: upload.params.timestamp,
+    signedUploadSignature: upload.params.signature,
+    resourceType: 'image' as const,
+    format: 'jpg' as const,
+    mimeType: 'image/jpeg' as const,
+    bytes: 900,
+    width: 1200,
+    height: 800,
+    guidedLabel,
+  };
+};
+
+const createBarrier = () => {
+  let release!: () => void;
+  let markReached!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    markReached = resolve;
+  });
+  const canContinue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    reached,
+    release,
+    hook: async () => {
+      markReached();
+      await canContinue;
+    },
+  };
+};
+
+const waitForBarrier = async (barrier: Promise<void>) => {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      barrier,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('Expected media mutation barrier was not reached')), 2_000);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+};
+
+const withTimeout = async <T>(promise: Promise<T>, label: string, ms = 5_000) => {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+};
+
 const submitBody = (version: number) => ({
   version,
   declarationAccepted: true,
@@ -185,7 +291,7 @@ beforeEach(async () => {
     models.ListingAuditEvent.deleteMany({}),
     models.ListingSubmissionIdempotency.deleteMany({}),
     models.ListingFingerprintGuard.deleteMany({}),
-    models.ListingSubmissionAttemptCounter.deleteMany({}),
+    models.ListingSubmissionAttemptLedger.deleteMany({}),
     mediaModels.MediaAsset.deleteMany({}),
     mediaModels.MediaListingState.deleteMany({}),
     mediaModels.MediaDeleteIdempotency.deleteMany({}),
@@ -352,6 +458,51 @@ describe('Phase 3C Mongo-backed listing submission transactions', () => {
     expect(checks).toBe(6);
   });
 
+  it('counts repeated attempts across clock-hour boundaries using the preceding rolling hour', async () => {
+    const fixedNow = new Date('2026-09-20T10:00:30.000Z');
+    const context = createMongoSubmissionTestApp(
+      new MongooseListingRepository({ submissionNow: () => fixedNow }),
+    );
+    const auth = token('915');
+    const ownerId = await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth);
+    await getListingModels().ListingSubmissionAttemptLedger.create({
+      ownerId,
+      attempts: [
+        new Date('2026-09-20T08:59:59.999Z'),
+        new Date('2026-09-20T09:01:00.000Z'),
+        new Date('2026-09-20T09:59:59.999Z'),
+        new Date('2026-09-20T10:00:00.000Z'),
+        new Date('2026-09-20T10:00:01.000Z'),
+        new Date('2026-09-20T10:00:15.000Z'),
+      ],
+    });
+
+    const response = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-rolling-window-915')
+      .send(submitBody(draft.version));
+    const check = await getListingModels().AutomatedCheck.findOne({ propertyId: draft.id })
+      .sort({ createdAt: -1 })
+      .lean<{ evidence?: { recentSubmissionAttemptsLastHour?: number } } | null>();
+    const ledger = await getListingModels().ListingSubmissionAttemptLedger.findOne({ ownerId }).lean<{
+      attempts: Date[];
+    } | null>();
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.details.reasonCodes).toContain('repeated_submission_signal');
+    expect(check?.evidence?.recentSubmissionAttemptsLastHour).toBe(5);
+    expect(ledger?.attempts.map((attempt) => attempt.toISOString()).sort()).toEqual([
+      '2026-09-20T09:01:00.000Z',
+      '2026-09-20T09:59:59.999Z',
+      '2026-09-20T10:00:00.000Z',
+      '2026-09-20T10:00:01.000Z',
+      '2026-09-20T10:00:15.000Z',
+      '2026-09-20T10:00:30.000Z',
+    ]);
+  });
+
   it('routes one of two simultaneous identical listings to manual review', async () => {
     const context = createMongoSubmissionTestApp();
     const firstAuth = token('906');
@@ -410,12 +561,9 @@ describe('Phase 3C Mongo-backed listing submission transactions', () => {
   });
 
   it('rejects a media reorder that attempts to commit after submission publishes', async () => {
-    let releaseReorder!: () => void;
-    const reorderCanContinue = new Promise<void>((resolve) => {
-      releaseReorder = resolve;
-    });
+    const barrier = createBarrier();
     const mediaRepository = new MongooseMediaRepository({
-      beforeReorderCommit: () => reorderCanContinue,
+      beforeReorderCommit: barrier.hook,
     });
     const context = createMongoSubmissionTestApp(new MongooseListingRepository(), mediaRepository);
     const auth = token('909');
@@ -429,21 +577,146 @@ describe('Phase 3C Mongo-backed listing submission transactions', () => {
     const orderedMediaIds = [...mediaList.body.data.results]
       .reverse()
       .map((asset: { id: string }) => asset.id);
+    const originalOrder = mediaList.body.data.results.map((asset: { id: string }) => asset.id);
     const reorder = request(context.app)
       .patch(`/api/v1/listings/${draft.id}/media/order`)
       .set('Authorization', auth)
-      .send({ version: mediaList.body.data.orderVersion, orderedMediaIds });
+      .send({ version: mediaList.body.data.orderVersion, orderedMediaIds })
+      .then((response) => response);
+    await waitForBarrier(barrier.reached);
     const published = await request(context.app)
       .post(`/api/v1/listings/${draft.id}/submit`)
       .set('Authorization', auth)
       .set('Idempotency-Key', 'mongo-submit-media-race-909')
       .send(submitBody(draft.version));
-    releaseReorder();
+    barrier.release();
     const reordered = await reorder;
+    const models = getListingModels();
+    const mediaModels = getMediaModels();
+    const [listing, finalMedia] = await Promise.all([
+      models.Property.findById(draft.id).lean<{ status: string; version: number } | null>(),
+      mediaModels.MediaAsset.find({ listingId: draft.id, ownerId, status: 'ready' })
+        .sort({ sortOrder: 1, createdAt: 1 })
+        .lean<{ _id: mongoose.Types.ObjectId }[]>(),
+    ]);
 
     expect(published.status).toBe(200);
     expect(published.body.data.submission.status).toBe('live');
     expect(reordered.status).toBe(409);
     expect(reordered.body.error.code).toBe('STATE_CONFLICT');
+    expect(listing).toMatchObject({ status: 'live', version: 2 });
+    expect(finalMedia.map((asset) => asset._id.toString())).toEqual(originalOrder);
   });
+
+  it('keeps a listing draft when delete finalization removes a required ready photo before submission', async () => {
+    const barrier = createBarrier();
+    const mediaRepository = new MongooseMediaRepository({
+      beforeFinalizeDeleteCommit: barrier.hook,
+    });
+    const context = createMongoSubmissionTestApp(new MongooseListingRepository(), mediaRepository);
+    const auth = token('910');
+    const ownerId = await activateOwner(context.app, auth);
+    const draft = await createDraft(context, auth);
+    await attachRequiredPhotos(context, ownerId, draft.id);
+    const mediaList = await request(context.app)
+      .get(`/api/v1/listings/${draft.id}/media`)
+      .set('Authorization', auth);
+    const exterior = mediaList.body.data.results.find(
+      (asset: { id: string; guidedLabel?: string }) => asset.guidedLabel === 'exterior',
+    ) as { id: string };
+
+    const deleteRequest = request(context.app)
+      .delete(`/api/v1/listings/${draft.id}/media/${exterior.id}`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-delete-race-910')
+      .send({ reason: 'owner removed photo' })
+      .then((response) => response);
+    await waitForBarrier(barrier.reached);
+    const submitted = await request(context.app)
+      .post(`/api/v1/listings/${draft.id}/submit`)
+      .set('Authorization', auth)
+      .set('Idempotency-Key', 'mongo-submit-after-delete-race-910')
+      .send(submitBody(draft.version));
+    barrier.release();
+    const deleted = await deleteRequest;
+    const models = getListingModels();
+    const mediaModels = getMediaModels();
+    const [listing, deletedAsset, readyExteriorCount] = await Promise.all([
+      models.Property.findById(draft.id).lean<{ status: string; version: number } | null>(),
+      mediaModels.MediaAsset.findById(exterior.id).lean<{ status: string } | null>(),
+      mediaModels.MediaAsset.countDocuments({
+        listingId: draft.id,
+        ownerId,
+        guidedLabel: 'exterior',
+        status: 'ready',
+      }),
+    ]);
+
+    expect(submitted.status).toBe(400);
+    expect(submitted.body.error.details.reasonCodes).toContain('required_photos_missing');
+    expect(deleted.status).toBe(200);
+    expect(listing).toMatchObject({ status: 'draft', version: 1 });
+    expect(deletedAsset).toMatchObject({ status: 'deleted' });
+    expect(readyExteriorCount).toBe(0);
+  });
+
+  it(
+    'rejects a media completion that reaches its draft guard after submission publishes',
+    async () => {
+      const mediaBarrier = createBarrier();
+      const mediaRepository = new MongooseMediaRepository({
+        beforeCreateDraftGuard: mediaBarrier.hook,
+      });
+      const context = createMongoSubmissionTestApp(new MongooseListingRepository(), mediaRepository);
+      const auth = token('911');
+      const ownerId = await activateOwner(context.app, auth);
+      const draft = await createDraft(context, auth);
+      await attachRequiredPhotos(
+        { ...context, media: new MongooseMediaRepository() },
+        ownerId,
+        draft.id,
+      );
+      const upload = await signPhoto(context, auth, draft.id, 'common_area');
+      const completionBody = completePhotoBody(context, upload, 'common_area');
+
+      const completion = request(context.app)
+        .post(`/api/v1/listings/${draft.id}/media/complete`)
+        .set('Authorization', auth)
+        .send(completionBody)
+        .then((response) => response);
+      await waitForBarrier(mediaBarrier.reached);
+      const published = await withTimeout(
+        request(context.app)
+          .post(`/api/v1/listings/${draft.id}/submit`)
+          .set('Authorization', auth)
+          .set('Idempotency-Key', 'mongo-submit-create-race-911')
+          .send(submitBody(draft.version))
+          .then((response) => response),
+        'submission while media completion is paused',
+      );
+      mediaBarrier.release();
+      const completed = await withTimeout(completion, 'media completion');
+      const models = getListingModels();
+      const mediaModels = getMediaModels();
+      const [listing, readyCount, commonAreaCount] = await Promise.all([
+        models.Property.findById(draft.id).lean<{ status: string; version: number } | null>(),
+        mediaModels.MediaAsset.countDocuments({ listingId: draft.id, ownerId, status: 'ready' }),
+        mediaModels.MediaAsset.countDocuments({
+          listingId: draft.id,
+          ownerId,
+          guidedLabel: 'common_area',
+          status: 'ready',
+        }),
+      ]);
+
+      expect(published.status).toBe(200);
+      expect(published.body.data.submission.status).toBe('live');
+      expect(completed.status).toBe(409);
+      expect(completed.body.error.code).toBe('STATE_CONFLICT');
+      expect(listing).toMatchObject({ status: 'live', version: 2 });
+      expect(readyCount).toBe(5);
+      expect(commonAreaCount).toBe(0);
+    },
+    20_000,
+  );
 });

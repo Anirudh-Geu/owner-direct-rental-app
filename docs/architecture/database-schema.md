@@ -331,22 +331,21 @@ Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, unique `{ nor
 
 The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions to manual review rather than exposing exact address data or permanently blocking legitimate units.
 
-### 3.7.3 `listingSubmissionAttemptCounters`
+### 3.7.3 `listingSubmissionAttemptLedgers`
 
-Deterministic owner/hour counters for repeated-submission signals, including failed validation attempts.
+Deterministic owner attempt ledgers for repeated-submission signals, including failed validation attempts. The Mongo transaction appends each submission attempt and prunes attempts older than the rolling preceding 60 minutes (`createdAt >= now - 60 minutes` remains counted), so the signal is not tied to wall-clock hour buckets.
 
 ```ts
 {
   _id: ObjectId,
   ownerId: ObjectId | string,
-  bucketStartAt: Date,
-  count: number,
+  attempts: Date[],
   createdAt: Date,
   updatedAt: Date
 }
 ```
 
-Indexes: unique `{ ownerId: 1, bucketStartAt: 1 }`, `{ ownerId: 1 }`, `{ bucketStartAt: 1 }`
+Indexes: unique `{ ownerId: 1 }`, `{ attempts: 1 }`
 
 ### 3.7.4 `listingAuditEvents`
 

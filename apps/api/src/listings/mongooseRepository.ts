@@ -111,11 +111,10 @@ interface ListingFingerprintGuardDocument {
   updatedAt: Date;
 }
 
-interface ListingSubmissionAttemptCounterDocument {
+interface ListingSubmissionAttemptLedgerDocument {
   _id: Types.ObjectId;
   ownerId: string;
-  bucketStartAt: Date;
-  count: number;
+  attempts: Date[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -315,16 +314,16 @@ listingFingerprintGuardSchema.index({
   unitFingerprintHash: 1,
 }, { unique: true });
 
-const listingSubmissionAttemptCounterSchema =
-  new Schema<ListingSubmissionAttemptCounterDocument>(
+const listingSubmissionAttemptLedgerSchema =
+  new Schema<ListingSubmissionAttemptLedgerDocument>(
     {
-      ownerId: { type: String, required: true, index: true },
-      bucketStartAt: { type: Date, required: true, index: true },
-      count: { type: Number, required: true, min: 0 },
+      ownerId: { type: String, required: true },
+      attempts: { type: [Date], default: [] },
     },
-    { timestamps: true, collection: 'listingSubmissionAttemptCounters' },
+    { timestamps: true, collection: 'listingSubmissionAttemptLedgers' },
   );
-listingSubmissionAttemptCounterSchema.index({ ownerId: 1, bucketStartAt: 1 }, { unique: true });
+listingSubmissionAttemptLedgerSchema.index({ ownerId: 1 }, { unique: true });
+listingSubmissionAttemptLedgerSchema.index({ attempts: 1 });
 
 const reviewDecisionSchema = new Schema<ReviewDecisionDocument>(
   {
@@ -390,13 +389,13 @@ export const getListingModels = () => ({
       'ListingFingerprintGuard',
       listingFingerprintGuardSchema,
     ),
-  ListingSubmissionAttemptCounter:
-    (mongoose.models.ListingSubmissionAttemptCounter as
-      | Model<ListingSubmissionAttemptCounterDocument>
+  ListingSubmissionAttemptLedger:
+    (mongoose.models.ListingSubmissionAttemptLedger as
+      | Model<ListingSubmissionAttemptLedgerDocument>
       | undefined) ??
-    model<ListingSubmissionAttemptCounterDocument>(
-      'ListingSubmissionAttemptCounter',
-      listingSubmissionAttemptCounterSchema,
+    model<ListingSubmissionAttemptLedgerDocument>(
+      'ListingSubmissionAttemptLedger',
+      listingSubmissionAttemptLedgerSchema,
     ),
   ReviewDecision:
     (mongoose.models.ReviewDecision as Model<ReviewDecisionDocument> | undefined) ??
@@ -413,6 +412,7 @@ export class MongooseListingRepository implements ListingRepository {
   constructor(
     private readonly faults: {
       failSubmitBeforeIdempotencyStore?: () => boolean;
+      submissionNow?: () => Date;
     } = {},
   ) {}
 
@@ -583,8 +583,9 @@ export class MongooseListingRepository implements ListingRepository {
           { session, ordered: true },
         );
 
-        const now = input.declaration.acceptedAt;
-        const priorAttempts = await this.incrementSubmissionAttemptCounter(
+        const now = this.faults.submissionNow?.() ?? input.declaration.acceptedAt;
+        const declarationInput = { ...input.declaration, acceptedAt: now };
+        const priorAttempts = await this.recordSubmissionAttempt(
           input.ownerId,
           now,
           session,
@@ -673,7 +674,7 @@ export class MongooseListingRepository implements ListingRepository {
         const [declaration] = await this.models.PublisherDeclaration.create(
           [
             {
-              ...input.declaration,
+              ...declarationInput,
               propertyId: input.listingId,
               publisherRole: current.publisherRole,
               declaredNoBrokerage: current.draft.zeroBrokerageClaimed === true,
@@ -861,19 +862,26 @@ export class MongooseListingRepository implements ListingRepository {
     return records.map(toStoredMediaAsset);
   }
 
-  private async incrementSubmissionAttemptCounter(
+  private async recordSubmissionAttempt(
     ownerId: string,
     now: Date,
     session: mongoose.ClientSession,
   ) {
-    const bucketStartAt = new Date(now);
-    bucketStartAt.setMinutes(0, 0, 0);
-    const counter = await this.models.ListingSubmissionAttemptCounter.findOneAndUpdate(
-      { ownerId, bucketStartAt },
-      { $inc: { count: 1 }, $setOnInsert: { ownerId, bucketStartAt } },
+    const windowStart = new Date(now.getTime() - 60 * 60 * 1000);
+    await this.models.ListingSubmissionAttemptLedger.updateOne(
+      { ownerId },
+      {
+        $pull: { attempts: { $lt: windowStart } },
+        $setOnInsert: { ownerId },
+      },
+      { upsert: true, session },
+    );
+    const ledger = await this.models.ListingSubmissionAttemptLedger.findOneAndUpdate(
+      { ownerId },
+      { $push: { attempts: now } },
       { new: true, upsert: true, session },
-    ).lean<Pick<ListingSubmissionAttemptCounterDocument, 'count'> | null>();
-    return Math.max((counter?.count ?? 1) - 1, 0);
+    ).lean<Pick<ListingSubmissionAttemptLedgerDocument, 'attempts'> | null>();
+    return Math.max((ledger?.attempts.length ?? 1) - 1, 0);
   }
 
   private async reserveOrDetectDuplicateFingerprint(

@@ -160,6 +160,8 @@ export class MongooseMediaRepository implements MediaRepository {
   constructor(
     private readonly faults: {
       failDeleteFinalizationBeforeIdempotency?: () => boolean;
+      beforeCreateDraftGuard?: () => Promise<void>;
+      beforeFinalizeDeleteCommit?: () => Promise<void>;
       beforeReorderCommit?: () => Promise<void>;
     } = {},
   ) {}
@@ -221,6 +223,7 @@ export class MongooseMediaRepository implements MediaRepository {
       try {
         let result: CreateMediaResult | undefined;
         await session.withTransaction(async () => {
+          await this.faults.beforeCreateDraftGuard?.();
           if (!(await assertListingDraftInSession(input.listingId, input.ownerId, session))) {
             result = { ok: false, reason: 'invalid_state' };
             return;
@@ -453,6 +456,7 @@ export class MongooseMediaRepository implements MediaRepository {
       if (!(await assertListingDraftInSession(input.listingId, input.ownerId, session))) {
         throw new MediaListingStateConflictError();
       }
+      await this.faults.beforeFinalizeDeleteCommit?.();
       const current = await this.models.MediaAsset.findOne({
         _id: input.mediaId,
         ownerId: input.ownerId,
