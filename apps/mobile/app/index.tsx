@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { router } from 'expo-router';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Locale, SelfSelectableRole, UserDto } from '@rental/contracts';
 import { createSession, recordAgeDeclaration, recordConsent, requestAccountDeletion, switchRole, type DeviceInfo, type SessionEnvelope } from '../src/auth/api';
+import { loadDeviceInfo } from '../src/auth/deviceIdentity';
 import { FirebasePhoneOtpProvider } from '../src/auth/phoneOtpProvider';
 import { clearSession, loadSession, saveSession } from '../src/auth/sessionStore';
 import { translations } from '../src/i18n';
@@ -24,17 +26,20 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const device = useMemo<DeviceInfo>(
-    () => ({
-      deviceId: process.env.EXPO_PUBLIC_DEV_DEVICE_ID ?? 'local-development-device',
-      platform: Platform.OS === 'android' || Platform.OS === 'ios' || Platform.OS === 'web' ? Platform.OS : 'unknown'
-    }),
-    []
-  );
+  const [device, setDevice] = useState<DeviceInfo | null>(null);
 
   useEffect(() => {
-    loadSession()
-      .then((stored) => {
+    Promise.all([
+      loadDeviceInfo(platformName(), {
+        ...(process.env.EXPO_PUBLIC_APP_ENV ? { appEnv: process.env.EXPO_PUBLIC_APP_ENV } : {}),
+        ...(process.env.EXPO_PUBLIC_DEV_DEVICE_ID
+          ? { devDeviceId: process.env.EXPO_PUBLIC_DEV_DEVICE_ID }
+          : {})
+      }),
+      loadSession()
+    ])
+      .then(([loadedDevice, stored]) => {
+        setDevice(loadedDevice);
         if (stored) {
           setIdentityToken(stored.identityToken);
           setSession({
@@ -65,12 +70,14 @@ export default function Home() {
 
   const sendOtp = () =>
     run(async () => {
+      if (!device) throw new Error(translations[locale].state.loading);
       const gate = await provider.start(phone, device);
       setMessage(gate.fictionalTestNumber ? text.fictionalReady : text.resendReady);
     });
 
   const verifyOtp = () =>
     run(async () => {
+      if (!device) throw new Error(translations[locale].state.loading);
       const token = await provider.confirm(otp);
       const created = await createSession(token, { language: locale, activeRole: role, device });
       await Promise.all(
@@ -123,7 +130,7 @@ export default function Home() {
     return <AgeDeclaration text={text} busy={busy} message={message} error={error} onAccept={acceptAge} onDelete={deleteAccount} onSignOut={signOut} />;
   }
   if (session) {
-    return <Settings text={text} user={session.user} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} />;
+    return <Settings text={text} user={session.user} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} onCreateListing={() => router.push('/listing-wizard' as never)} />;
   }
 
   return (
@@ -201,7 +208,8 @@ function Settings({
   error,
   onRole,
   onDelete,
-  onSignOut
+  onSignOut,
+  onCreateListing
 }: {
   text: OnboardingText;
   user: UserDto;
@@ -211,7 +219,9 @@ function Settings({
   onRole: (role: SelfSelectableRole) => void;
   onDelete: () => void;
   onSignOut: () => void;
+  onCreateListing: () => void;
 }) {
+  const canPost = user.activeRole === 'owner' || user.activeRole === 'pg_manager';
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text accessibilityRole="header" style={styles.title}>
@@ -230,6 +240,7 @@ function Settings({
           </Pressable>
         ))}
       </View>
+      {canPost && <PrimaryButton title={text.createListing} busy={busy} onPress={onCreateListing} />}
       <PrimaryButton title={text.deleteAccount} busy={busy} onPress={onDelete} danger />
       <PrimaryButton title={text.signOut} busy={busy} onPress={onSignOut} />
       <Feedback message={message} error={error} />
@@ -318,6 +329,9 @@ function Centered({ text }: { text: string }) {
 
 const roleLabel = (text: OnboardingText, role: SelfSelectableRole) =>
   role === 'owner' ? text.ownerRole : role === 'pg_manager' ? text.pgManagerRole : text.seekerRole;
+
+const platformName = (): DeviceInfo['platform'] =>
+  Platform.OS === 'android' || Platform.OS === 'ios' || Platform.OS === 'web' ? Platform.OS : 'unknown';
 
 const styles = StyleSheet.create({
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: theme.spacing.sm, backgroundColor: theme.colors.background },

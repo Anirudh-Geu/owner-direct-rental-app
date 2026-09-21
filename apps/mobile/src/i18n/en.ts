@@ -28,6 +28,7 @@ export const en = {
     phoneVerified: 'Phone verified',
     activeRole: 'Active role',
     marketingConsent: 'Marketing messages off by default',
+    createListing: 'Post property',
     deleteAccount: 'Request account deletion',
     signOut: 'Sign out',
     resendReady: 'You can request another OTP after the timer.',

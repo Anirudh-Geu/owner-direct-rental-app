@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-09-16
+Updated: 2026-09-21
 
 ## Phase 1 completion checklist
 
@@ -104,6 +104,25 @@ Phase 3C is the private listing submission and deterministic automated-check fou
 
 Explicitly not implemented in Phase 3C: admin moderation UI or review decisions, public search/map/detail/media routes, mobile listing wizard, Google Maps integration, payments, chat, visits, subscriptions, analytics, notifications, document verification/property-proof uploads, fake AI/OCR/computer vision/moderation scores, and live-provider secrets.
 
+## Phase 3D implementation status
+
+Phase 3D adds the production-quality mobile owner/PG-manager listing creation wizard on top of the existing Phase 3A-3C private APIs. It does not add backend trust shortcuts, document verification, admin moderation, public discovery, chat, maps, payments, notifications, or later owner operations.
+
+- [x] Mobile account settings now expose a `Post property` entry point only when the active role is `owner` or `pg_manager`; seekers remain outside the listing workflow and backend authorization remains authoritative.
+- [x] Expo Router mobile wizard steps cover listing type, private location/public label, rent and costs, category-specific property details, amenities and supported policies, guided photos, review, declaration, and submit.
+- [x] Mobile listing network code is separated into typed service functions for private draft create/read/list/update, requirements, signed photo upload, upload completion, media list/reorder/delete, and submission. Existing authenticated token flow and API envelopes are reused.
+- [x] Draft creation uses the Phase 3A endpoint, stores only a non-sensitive local draft reference, and resumes known local/server drafts by re-fetching the authoritative server draft. Exact private addresses, tokens, provider signatures, and full draft payloads are not persisted in local resume state.
+- [x] Autosave is centralized in a testable controller with debounce, one in-flight save per listing, coalesced edits, server-version advancement only after successful responses, retry state for failed saves, and conflict state on `VERSION_CONFLICT` without silent overwrite.
+- [x] Photo selection uses the Expo-supported image picker. The client validates supported raster MIME type, size, and dimensions when available, requests a backend signed upload, uploads directly to the provider URL, completes through the backend, and re-fetches authoritative media state after upload, reorder, and delete mutations.
+- [x] Guided photo progress covers `cover`, `room`, `bathroom`, `exterior`, and either `kitchen` or `common_area`. The UI exposes retry paths via repeated selection and supports reorder/delete with media order-version conflict handling.
+- [x] Review uses the current declaration version/text from shared contracts, requires explicit declaration and terms acceptance, submits with listing version and a stable per-attempt idempotency key, prevents duplicate in-flight submits, and handles live, manual-review, validation, version, state, idempotency, auth, and authorization responses safely.
+- [x] Owner-facing review and submission-success messaging deliberately avoids private exact address, internal moderation evidence, fingerprints, raw audit data, secrets, and admin-only data.
+- [x] Mobile tests cover owner/PG-manager access and seeker rejection, draft ID/version retention, category-specific fields, debounced/coalesced autosave, successful version advancement, version conflict, retry state, required fields, guided-photo progress, signed upload/completion, upload validation/retry, media reorder conflict surfacing, double-submit prevention, live/manual-review/draft result handling, private-address privacy, and absence of document/property-proof upload labels.
+
+Dependency/configuration changes: `apps/mobile` now depends on `expo-image-picker` for Expo-compatible photo selection. No new `EXPO_PUBLIC_*` secrets or provider credentials were added; existing `EXPO_PUBLIC_API_BASE_URL`, Firebase config, Cloudinary server config, declaration version/text, and listing fingerprint pepper requirements still apply.
+
+Explicitly not implemented in Phase 3D: admin moderation queue/review decisions, public listing/search/map/detail/media endpoints, Google Maps/geocoding in the wizard, owner dashboard operations such as pause/renew/mark-rented/republish, material-edit review rules, payments, chat, visits, analytics, notifications, document verification/property-proof uploads, AI/OCR/computer-vision moderation, and live-provider secret configuration.
+
 ## Required future credentials and configuration
 
-Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts; legal-approved `LISTING_DECLARATION_VERSION`/`LISTING_DECLARATION_TEXT`; and `LISTING_FINGERPRINT_PEPPER` before production. Cloudinary media use requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER`, `CLOUDINARY_SIGNATURE_TTL_SECONDS`, `MEDIA_MAX_BYTES`, and `MEDIA_MAX_PHOTOS_PER_LISTING`; staging and production reject incomplete Cloudinary and listing-fingerprint pepper configuration. Later provider phases still require Google Maps, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
+Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts; legal-approved `LISTING_DECLARATION_VERSION`/`LISTING_DECLARATION_TEXT`; and `LISTING_FINGERPRINT_PEPPER` before production. Cloudinary media use requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER`, `CLOUDINARY_SIGNATURE_TTL_SECONDS`, `MEDIA_MAX_BYTES`, and `MEDIA_MAX_PHOTOS_PER_LISTING`; staging and production reject incomplete Cloudinary and listing-fingerprint pepper configuration. The Phase 3D mobile wizard also requires the existing public API base URL and native Firebase app config for authenticated device builds. Later provider phases still require Google Maps, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.

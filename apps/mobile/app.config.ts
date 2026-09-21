@@ -35,6 +35,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       '@react-native-firebase/app',
       '@react-native-firebase/auth',
       'expo-router',
+      ['expo-image-picker', { photosPermission: 'Allow access to select listing photos.' }],
       ['expo-build-properties', { ios: { deploymentTarget: '15.1' }, android: { minSdkVersion: 29 } }]
     ],
     experiments: { typedRoutes: true },
