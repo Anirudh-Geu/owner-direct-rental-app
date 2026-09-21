@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as ImagePicker from 'expo-image-picker';
-import { router } from 'expo-router';
+import { router, useNavigation } from 'expo-router';
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -21,6 +22,7 @@ import {
   type OwnerMediaDto,
 } from '@rental/contracts';
 import { ApiRequestError, isAuthenticationError } from '../../src/auth/api';
+import { loadDeviceInfo } from '../../src/auth/deviceIdentity';
 import { clearSession, loadSession } from '../../src/auth/sessionStore';
 import {
   createListingDraft,
@@ -36,19 +38,23 @@ import {
 } from '../../src/listings/listingApi';
 import { clearDraftReference, loadDraftReference, saveDraftReference } from '../../src/listings/draftStore';
 import {
+  DraftCreateIdempotencyController,
   ListingAutosaveController,
+  SubmissionController,
   amenitiesCatalog,
+  canSubmitWithSaveState,
   categoryText,
   createInitialDraft,
-  createSubmissionBody,
   draftFromListing,
   getWizardMissingFields,
+  guardedSubmit,
   guidedPhotoLabelText,
   hasNoDocumentUploadSurface,
   hasPublisherAccess,
   missingGuidedPhotoLabels,
   ownerFacingSubmissionMessage,
   requiredGuidedPhotoLabels,
+  shouldConfirmNavigation,
   toUpdateRequest,
   visibleDetailFieldsForCategory,
   wizardSteps,
@@ -60,8 +66,9 @@ import {
 import { theme } from '../../src/theme';
 
 export default function ListingWizardScreen() {
-  const deviceId = process.env.EXPO_PUBLIC_DEV_DEVICE_ID ?? 'local-development-device';
+  const navigation = useNavigation();
   const [token, setToken] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [authorized, setAuthorized] = useState(false);
   const [listingId, setListingId] = useState<string | null>(null);
@@ -83,11 +90,63 @@ export default function ListingWizardScreen() {
   const [submission, setSubmission] = useState<ListingSubmissionResult | null>(null);
   const submitAttemptKey = useRef<string | null>(null);
   const autosave = useRef<ListingAutosaveController | null>(null);
+  const saveStateRef = useRef<SaveState>('idle');
+  const stepRef = useRef<WizardStep>('type');
+  const allowNavigationRef = useRef(false);
+  const submitController = useRef(new SubmissionController<ListingSubmissionResult>()).current;
+  const createDraftKeys = useRef(
+    new DraftCreateIdempotencyController(() => stableKey('create-draft')),
+  ).current;
+
+  useEffect(() => {
+    saveStateRef.current = saveState;
+  }, [saveState]);
+
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
+  useEffect(() => {
+    const confirmLeave = (leave: () => void) => {
+      if (!shouldConfirmNavigation(saveStateRef.current)) {
+        leave();
+        return;
+      }
+      Alert.alert('Leave listing wizard?', 'Unsaved changes may be lost.', [
+        { text: 'Stay', style: 'cancel' },
+        { text: 'Leave', style: 'destructive', onPress: leave },
+      ]);
+    };
+    const hardwareSubscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!shouldConfirmNavigation(saveStateRef.current)) return false;
+      confirmLeave(() => router.replace('/'));
+      return true;
+    });
+    const unsubscribe = navigation.addListener('beforeRemove', (event) => {
+      if (allowNavigationRef.current || !shouldConfirmNavigation(saveStateRef.current)) return;
+      event.preventDefault();
+      confirmLeave(() => {
+        allowNavigationRef.current = true;
+        navigation.dispatch(event.data.action);
+      });
+    });
+    return () => {
+      hardwareSubscription.remove();
+      unsubscribe();
+    };
+  }, [navigation]);
 
   useEffect(() => {
     let mounted = true;
     const load = async () => {
       try {
+        const loadedDevice = await loadDeviceInfo(platformName(), {
+          ...(process.env.EXPO_PUBLIC_APP_ENV ? { appEnv: process.env.EXPO_PUBLIC_APP_ENV } : {}),
+          ...(process.env.EXPO_PUBLIC_DEV_DEVICE_ID
+            ? { devDeviceId: process.env.EXPO_PUBLIC_DEV_DEVICE_ID }
+            : {}),
+        });
+        setDeviceId(loadedDevice.deviceId);
         const stored = await loadSession();
         if (!stored) {
           router.replace('/');
@@ -156,18 +215,25 @@ export default function ListingWizardScreen() {
           toUpdateRequest(nextDraft, expectedVersion),
         );
         const authoritativeDraft = draftFromListing(updated);
-        setDraft(authoritativeDraft);
-        setVersion(updated.version);
-        await saveDraftReference({
-          listingId: updated.id,
-          category: updated.category,
-          version: updated.version,
-          step,
-          updatedAt: updated.updatedAt,
-        });
         return { draft: authoritativeDraft, version: updated.version };
       },
-      { debounceMs: 900, onChange: setSaveState },
+      {
+        debounceMs: 900,
+        onChange: setSaveState,
+        onAuthoritative: (result, context) => {
+          setVersion(result.version);
+          if (context.applyToLocalDraft) {
+            setDraft(result.draft);
+          }
+          void saveDraftReference({
+            listingId: id,
+            category: result.draft.category,
+            version: result.version,
+            step: stepRef.current,
+            updatedAt: new Date().toISOString(),
+          });
+        },
+      },
     );
   };
 
@@ -200,8 +266,9 @@ export default function ListingWizardScreen() {
     const created = await createListingDraft(
       token,
       { category: draft.category },
-      stableKey('create-draft'),
+      createDraftKeys.current(),
     );
+    createDraftKeys.resolve();
     const nextDraft = draftFromListing(created);
     setListingId(created.id);
     setDraft(nextDraft);
@@ -221,19 +288,23 @@ export default function ListingWizardScreen() {
     try {
       setError('');
       if (nextStep !== 'type') {
-        await ensureDraft();
+        const ensuredId = await ensureDraft();
         await autosave.current?.flush();
+        if (autosave.current && !canSubmitWithSaveState(autosave.current.state)) {
+          setError('Resolve the draft save state before changing steps.');
+          return;
+        }
+        if (ensuredId) {
+          await saveDraftReference({
+            listingId: ensuredId,
+            category: autosave.current?.draft.category ?? draft.category,
+            version: autosave.current?.version ?? version,
+            step: nextStep,
+            updatedAt: new Date().toISOString(),
+          });
+        }
       }
       setStep(nextStep);
-      if (listingId) {
-        await saveDraftReference({
-          listingId,
-          category: draft.category,
-          version,
-          step: nextStep,
-          updatedAt: new Date().toISOString(),
-        });
-      }
     } catch (caught) {
       await handleApiError(caught);
     }
@@ -271,8 +342,8 @@ export default function ListingWizardScreen() {
       const localAsset: LocalPhotoAsset = {
         uri: asset.uri,
         fileName: asset.fileName ?? `${guidedLabel}.jpg`,
-        mimeType: asset.mimeType ?? 'image/jpeg',
-        sizeBytes: asset.fileSize ?? 0,
+        ...(asset.mimeType ? { mimeType: asset.mimeType } : {}),
+        ...(asset.fileSize !== undefined ? { sizeBytes: asset.fileSize } : {}),
         width: asset.width,
         height: asset.height,
       };
@@ -333,24 +404,26 @@ export default function ListingWizardScreen() {
   };
 
   const submit = async () => {
-    if (!token || !listingId || submitting) return;
+    if (!token || !listingId || !deviceId || submitting || !autosave.current) return;
     try {
-      setSubmitting(true);
       setError('');
-      await autosave.current?.flush();
-      const body = createSubmissionBody(version, acceptance);
-      if (!body) {
-        setError('Accept the declaration and terms before submitting.');
-        return;
-      }
-      submitAttemptKey.current ??= stableKey(`submit-${listingId}`);
-      const result = await submitListingDraft(token, listingId, deviceId, submitAttemptKey.current, body);
+      const result = await guardedSubmit({
+        autosave: autosave.current,
+        acceptance,
+        controller: submitController,
+        submit: async (body) => {
+          setSubmitting(true);
+          submitAttemptKey.current ??= stableKey(`submit-${listingId}`);
+          return submitListingDraft(token, listingId, deviceId, submitAttemptKey.current, body);
+        },
+      });
       setSubmission(result);
       setVersion(result.version);
       if (result.status === 'live' || result.status === 'manual_review') {
         await clearDraftReference();
+        submitAttemptKey.current = null;
       }
-      setMessage(ownerFacingSubmissionMessage(result, draft));
+      setMessage(ownerFacingSubmissionMessage(result, autosave.current.draft));
     } catch (caught) {
       if (caught instanceof ApiRequestError) {
         if (caught.code === 'VERSION_CONFLICT') {
@@ -371,21 +444,77 @@ export default function ListingWizardScreen() {
           return;
         }
       }
-      await handleApiError(caught);
+      setError(caught instanceof Error ? caught.message : 'Something went wrong. Please try again.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const abandon = () => {
-    if (saveState === 'saving' || saveState === 'dirty' || saveState === 'retry') {
+  const confirmLeave = (leave: () => void) => {
+    if (shouldConfirmNavigation(saveStateRef.current)) {
       Alert.alert('Leave listing wizard?', 'Unsaved changes may be lost.', [
         { text: 'Stay', style: 'cancel' },
-        { text: 'Leave', style: 'destructive', onPress: () => router.replace('/') },
+        { text: 'Leave', style: 'destructive', onPress: leave },
       ]);
       return;
     }
-    router.replace('/');
+    leave();
+  };
+
+  const abandon = () => {
+    confirmLeave(() => router.replace('/'));
+  };
+
+  const retrySave = async () => {
+    if (!autosave.current) return;
+    try {
+      setError('');
+      autosave.current.retry();
+      await autosave.current.flush();
+      setMessage(autosave.current.state === 'saved' ? 'Draft saved.' : 'Save still needs attention.');
+    } catch (caught) {
+      await handleApiError(caught);
+    }
+  };
+
+  const reloadServerDraft = () => {
+    Alert.alert(
+      'Reload server draft?',
+      'This discards unresolved local edits and replaces the form with the latest server draft.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reload',
+          style: 'destructive',
+          onPress: () => {
+            void performServerReload();
+          },
+        },
+      ],
+    );
+  };
+
+  const performServerReload = async () => {
+    if (!token || !listingId) return;
+    try {
+      setError('');
+      const authoritative = await getListingDraft(token, listingId);
+      const nextDraft = draftFromListing(authoritative);
+      setDraft(nextDraft);
+      setVersion(authoritative.version);
+      attachAutosave(token, listingId, nextDraft, authoritative.version);
+      await saveDraftReference({
+        listingId,
+        category: authoritative.category,
+        version: authoritative.version,
+        step,
+        updatedAt: authoritative.updatedAt,
+      });
+      await refreshMedia(token, listingId);
+      setMessage('Reloaded the latest server draft.');
+    } catch (caught) {
+      await handleApiError(caught);
+    }
   };
 
   if (loading) return <Centered text="Loading listing wizard" />;
@@ -421,6 +550,7 @@ export default function ListingWizardScreen() {
           </Pressable>
         </View>
         <Progress step={step} saveState={saveState} />
+        <SaveRecoveryControls saveState={saveState} onRetry={retrySave} onReload={reloadServerDraft} />
         {step === 'type' && <TypeStep draft={draft} onChange={updateDraft} />}
         {step === 'location' && <LocationStep draft={draft} onChange={updateDraft} />}
         {step === 'costs' && <CostsStep draft={draft} onChange={updateDraft} />}
@@ -823,6 +953,35 @@ function Progress({ step, saveState }: { step: WizardStep; saveState: SaveState 
   );
 }
 
+function SaveRecoveryControls({
+  saveState,
+  onRetry,
+  onReload,
+}: {
+  saveState: SaveState;
+  onRetry: () => void;
+  onReload: () => void;
+}) {
+  if (saveState !== 'retry' && saveState !== 'conflict') return null;
+  return (
+    <View style={styles.recoveryBox}>
+      <Text accessibilityRole="alert" style={styles.warningTitle}>
+        {saveState === 'retry' ? 'Draft save failed' : 'Draft conflict detected'}
+      </Text>
+      <Text style={styles.warning}>
+        {saveState === 'retry'
+          ? 'Retry saving before you continue or submit.'
+          : 'Reload the latest server draft to resolve this conflict. Local unresolved edits will be discarded.'}
+      </Text>
+      {saveState === 'retry' ? (
+        <PrimaryButton title="Retry save" onPress={onRetry} secondary />
+      ) : (
+        <PrimaryButton title="Reload server draft" onPress={onReload} secondary />
+      )}
+    </View>
+  );
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <View style={styles.section}>
@@ -1023,6 +1182,8 @@ const splitList = (value: string) =>
 const dateInput = (value?: string) => (value ? value.slice(0, 10) : '');
 const formatRupees = (value?: number) => (value === undefined ? 'Missing' : `₹${value.toLocaleString('en-IN')}`);
 const stableKey = (prefix: string) => `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+const platformName = () =>
+  Platform.OS === 'android' || Platform.OS === 'ios' || Platform.OS === 'web' ? Platform.OS : 'unknown';
 
 const saveStateLabel = (state: SaveState) => {
   switch (state) {
@@ -1095,6 +1256,7 @@ const styles = StyleSheet.create({
   feedbackError: { backgroundColor: '#FEF3F2', color: theme.colors.danger },
   feedbackSuccess: { backgroundColor: '#ECFDF3', color: '#067647' },
   warningBox: { borderColor: '#FEDF89', borderRadius: theme.radius.sm, borderWidth: 1, gap: theme.spacing.xs, padding: theme.spacing.md },
+  recoveryBox: { borderColor: '#FEDF89', borderRadius: theme.radius.sm, borderWidth: 1, gap: theme.spacing.sm, padding: theme.spacing.md },
   warningTitle: { color: '#B54708', fontSize: 14, fontWeight: '700' },
   warning: { color: '#B54708', fontSize: 13, lineHeight: 19 },
   errorText: { color: theme.colors.danger, fontSize: 13 },

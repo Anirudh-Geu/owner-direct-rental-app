@@ -1,14 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DraftCreateIdempotencyController,
   ListingAutosaveController,
   SubmissionController,
+  canSubmitWithSaveState,
   createInitialDraft,
   createSubmissionBody,
   getWizardMissingFields,
+  guardedSubmit,
   hasNoDocumentUploadSurface,
   hasPublisherAccess,
   missingGuidedPhotoLabels,
   ownerFacingSubmissionMessage,
+  shouldConfirmNavigation,
   toUpdateRequest,
   visibleDetailFieldsForCategory,
   type ListingWizardDraft,
@@ -146,32 +150,48 @@ describe('Phase 3D autosave behavior', () => {
     vi.useRealTimers();
   });
 
-  it('saves queued edits after an in-flight save finishes', async () => {
+  it('does not overwrite queued edits when an in-flight save returns', async () => {
     let release: (() => void) | undefined;
     const save = vi.fn(
       (draft: ListingWizardDraft, version: number) => {
         if (save.mock.calls.length === 1) {
           return new Promise<{ draft: ListingWizardDraft; version: number }>((resolve) => {
-            release = () => resolve({ draft, version: version + 1 });
+            release = () => resolve({ draft: { ...draft, title: 'Server First' }, version: version + 1 });
           });
         }
-        return Promise.resolve({ draft, version: version + 1 });
+        return Promise.resolve({ draft: { ...draft, title: `${draft.title} saved` }, version: version + 1 });
       },
     );
+    const appliedDrafts: { draft: ListingWizardDraft; apply: boolean; version: number }[] = [];
     const controller = new ListingAutosaveController(
       { draft: createInitialDraft('flat'), version: 1 },
       save,
-      { debounceMs: 0 },
+      {
+        debounceMs: 0,
+        onAuthoritative: (result, context) =>
+          appliedDrafts.push({
+            draft: result.draft,
+            apply: context.applyToLocalDraft,
+            version: result.version,
+          }),
+      },
     );
 
     controller.edit({ ...controller.draft, title: 'First' });
     const flush = controller.flush();
-    controller.edit({ ...controller.draft, title: 'Queued' });
+    const queuedDraft = { ...controller.draft, title: 'Queued' };
+    controller.edit(queuedDraft);
     release?.();
     await flush;
 
     expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenNthCalledWith(2, expect.objectContaining({ title: 'Queued' }), 2);
     expect(controller.version).toBe(3);
+    expect(controller.draft.title).toBe('Queued saved');
+    expect(appliedDrafts).toEqual([
+      { draft: expect.objectContaining({ title: 'Server First' }), apply: false, version: 2 },
+      { draft: expect.objectContaining({ title: 'Queued saved' }), apply: true, version: 3 },
+    ]);
   });
 
   it('enters conflict state without silently overwriting server data', async () => {
@@ -238,6 +258,70 @@ describe('Phase 3D submission helpers', () => {
     expect(action).toHaveBeenCalledTimes(1);
   });
 
+  it('submits with the authoritative post-flush version', async () => {
+    const save = vi.fn(async (draft: ListingWizardDraft, version: number) => ({
+      draft,
+      version: version + 1,
+    }));
+    const autosave = new ListingAutosaveController(
+      { draft: completeFlatDraft(), version: 5 },
+      save,
+      { debounceMs: 0 },
+    );
+    autosave.edit({ ...autosave.draft, title: 'Fresh before submit' });
+    const submit = vi.fn(async () => 'submitted');
+
+    await expect(
+      guardedSubmit({
+        autosave,
+        acceptance: { declarationAccepted: true, termsAccepted: true },
+        controller: new SubmissionController<string>(),
+        submit,
+      }),
+    ).resolves.toBe('submitted');
+
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({ version: 6 }));
+  });
+
+  it('blocks submission while save state needs recovery', async () => {
+    for (const state of ['retry', 'conflict', 'dirty', 'saving'] as const) {
+      expect(canSubmitWithSaveState(state)).toBe(false);
+    }
+    expect(canSubmitWithSaveState('saved')).toBe(true);
+  });
+
+  it('proves guarded screen submit action runs once for rapid taps', async () => {
+    let release: (() => void) | undefined;
+    const submit = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve('submitted');
+        }),
+    );
+    const autosave = new ListingAutosaveController(
+      { draft: completeFlatDraft(), version: 7 },
+      async (draft, version) => ({ draft, version }),
+      { debounceMs: 0 },
+    );
+    const controller = new SubmissionController<string>();
+    const input = {
+      autosave,
+      acceptance: { declarationAccepted: true, termsAccepted: true },
+      controller,
+      submit,
+    };
+
+    const first = guardedSubmit(input);
+    const second = guardedSubmit(input);
+    await Promise.resolve();
+    await Promise.resolve();
+    release?.();
+
+    await expect(first).resolves.toBe('submitted');
+    await expect(second).resolves.toBe('submitted');
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it('returns safe owner-facing messages for live, manual review, and draft validation', () => {
     const draft = completeFlatDraft();
     expect(
@@ -262,5 +346,76 @@ describe('Phase 3D submission helpers', () => {
         draft,
       ),
     ).toBe('Add required photos before submitting.');
+  });
+});
+
+describe('Phase 3D recovery and navigation helpers', () => {
+  it('retries a failed save and reports the recovered state', async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ draft: completeFlatDraft(), version: 2 });
+    const states: string[] = [];
+    const controller = new ListingAutosaveController(
+      { draft: completeFlatDraft(), version: 1 },
+      save,
+      { debounceMs: 0, onChange: (state) => states.push(state) },
+    );
+
+    controller.edit({ ...controller.draft, title: 'Retry recovery' });
+    await controller.flush();
+    expect(controller.state).toBe('retry');
+    controller.retry();
+    await controller.flush();
+
+    expect(controller.state).toBe('saved');
+    expect(states).toEqual(expect.arrayContaining(['retry', 'dirty', 'saving', 'saved']));
+  });
+
+  it('deliberately reloads authoritative draft after conflict', () => {
+    const local = { ...completeFlatDraft(), title: 'Unsaved local edit' };
+    const server = { ...completeFlatDraft(), title: 'Server draft' };
+    const applied: { title: string | undefined; apply: boolean }[] = [];
+    const controller = new ListingAutosaveController(
+      { draft: completeFlatDraft(), version: 4 },
+      async () => {
+        throw { code: 'VERSION_CONFLICT' };
+      },
+      {
+        debounceMs: 0,
+        onAuthoritative: (result, context) =>
+          applied.push({ title: result.draft.title, apply: context.applyToLocalDraft }),
+      },
+    );
+
+    controller.edit(local);
+    controller.replaceAuthoritative({ draft: server, version: 6 });
+
+    expect(controller.draft.title).toBe('Server draft');
+    expect(controller.savedDraft.title).toBe('Server draft');
+    expect(controller.version).toBe(6);
+    expect(applied).toEqual([{ title: 'Server draft', apply: true }]);
+  });
+
+  it('confirms navigation only when edits may be lost or unresolved', () => {
+    expect(shouldConfirmNavigation('idle')).toBe(false);
+    expect(shouldConfirmNavigation('saved')).toBe(false);
+    expect(shouldConfirmNavigation('dirty')).toBe(true);
+    expect(shouldConfirmNavigation('saving')).toBe(true);
+    expect(shouldConfirmNavigation('retry')).toBe(true);
+    expect(shouldConfirmNavigation('conflict')).toBe(true);
+  });
+
+  it('keeps a create-draft idempotency key across uncertain retries', () => {
+    let count = 0;
+    const controller = new DraftCreateIdempotencyController(() => `create-key-${++count}`);
+
+    const first = controller.current();
+    const retry = controller.current();
+    controller.resolve();
+    const nextDraft = controller.current();
+
+    expect(retry).toBe(first);
+    expect(nextDraft).toBe('create-key-2');
   });
 });

@@ -21,10 +21,10 @@ import { apiFetch } from '../auth/api';
 export interface LocalPhotoAsset {
   uri: string;
   fileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  width: number;
-  height: number;
+  mimeType?: string;
+  sizeBytes?: number;
+  width?: number;
+  height?: number;
 }
 
 export interface UploadedProviderAsset {
@@ -157,15 +157,33 @@ export const submitListingDraft = (
     },
   ).then((data) => data.submission);
 
-export const validateLocalPhotoAsset = (asset: LocalPhotoAsset) => {
-  if (!isSupportedPhotoMimeType(asset.mimeType)) {
+export type LocalPhotoMetadataReader = (
+  asset: LocalPhotoAsset,
+) => Promise<Pick<LocalPhotoAsset, 'mimeType' | 'sizeBytes'>>;
+
+export const validateLocalPhotoAsset = (
+  asset: LocalPhotoAsset,
+  policy?: { maxBytes?: number; allowedMimeTypes?: readonly ListingPhotoMimeType[] },
+) => {
+  if (asset.mimeType && !isSupportedPhotoMimeType(asset.mimeType)) {
     return 'Use a JPG, PNG, WebP, or AVIF photo.';
   }
-  if (asset.sizeBytes <= 0 || asset.sizeBytes > 20_000_000) {
-    return 'Photo must be under 20 MB.';
+  const maxBytes = policy?.maxBytes ?? 20_000_000;
+  if (asset.sizeBytes !== undefined && (asset.sizeBytes <= 0 || asset.sizeBytes > maxBytes)) {
+    return `Photo must be under ${Math.floor(maxBytes / 1_000_000)} MB.`;
   }
-  if (asset.width <= 0 || asset.height <= 0) {
-    return 'Photo dimensions could not be read.';
+  if (
+    asset.mimeType &&
+    policy?.allowedMimeTypes &&
+    !policy.allowedMimeTypes.includes(asset.mimeType as ListingPhotoMimeType)
+  ) {
+    return 'This photo type is not allowed for this upload.';
+  }
+  if (asset.width !== undefined && asset.width <= 0) {
+    return 'Photo width could not be read.';
+  }
+  if (asset.height !== undefined && asset.height <= 0) {
+    return 'Photo height could not be read.';
   }
   return null;
 };
@@ -177,16 +195,23 @@ export const uploadListingPhoto = async (
   guidedLabel: GuidedPhotoLabel,
   directUpload: (upload: SignedListingPhotoUploadResponse, asset: LocalPhotoAsset) => Promise<UploadedProviderAsset> =
     uploadToProvider,
+  readMetadata: LocalPhotoMetadataReader = readLocalPhotoMetadata,
 ) => {
-  const validation = validateLocalPhotoAsset(asset);
+  const prepared = await prepareLocalPhotoAsset(asset, readMetadata);
+  const validation = validateLocalPhotoAsset(prepared);
   if (validation) throw new Error(validation);
   const signed = await requestSignedPhotoUpload(token, listingId, {
-    fileName: asset.fileName,
-    mimeType: asset.mimeType as ListingPhotoMimeType,
-    sizeBytes: asset.sizeBytes,
+    fileName: prepared.fileName,
+    mimeType: prepared.mimeType as ListingPhotoMimeType,
+    sizeBytes: prepared.sizeBytes,
     guidedLabel,
   });
-  const uploaded = await directUpload(signed, asset);
+  const policyValidation = validateLocalPhotoAsset(prepared, {
+    maxBytes: signed.maxBytes,
+    allowedMimeTypes: signed.allowedMimeTypes,
+  });
+  if (policyValidation) throw new Error(policyValidation);
+  const uploaded = await directUpload(signed, prepared);
   await completePhotoUpload(token, listingId, {
     publicId: uploaded.publicId,
     version: uploaded.version,
@@ -199,10 +224,33 @@ export const uploadListingPhoto = async (
     bytes: uploaded.bytes,
     width: uploaded.width,
     height: uploaded.height,
-    originalFilename: uploaded.originalFilename ?? asset.fileName,
+    originalFilename: uploaded.originalFilename ?? prepared.fileName,
     guidedLabel,
   });
   return listListingMedia(token, listingId);
+};
+
+const prepareLocalPhotoAsset = async (
+  asset: LocalPhotoAsset,
+  readMetadata: LocalPhotoMetadataReader,
+): Promise<LocalPhotoAsset & { mimeType: ListingPhotoMimeType; sizeBytes: number }> => {
+  const metadata =
+    asset.mimeType && asset.sizeBytes !== undefined ? {} : await readMetadata(asset);
+  const mimeType = asset.mimeType ?? metadata.mimeType;
+  const sizeBytes = asset.sizeBytes ?? metadata.sizeBytes;
+  if (!mimeType) throw new Error('Photo type could not be checked.');
+  if (sizeBytes === undefined) throw new Error('Photo size could not be checked.');
+  if (!isSupportedPhotoMimeType(mimeType)) throw new Error('Use a JPG, PNG, WebP, or AVIF photo.');
+  return { ...asset, ...metadata, mimeType, sizeBytes };
+};
+
+const readLocalPhotoMetadata: LocalPhotoMetadataReader = async (asset) => {
+  const response = await fetch(asset.uri);
+  const blob = await response.blob();
+  return {
+    ...(blob.type || asset.mimeType ? { mimeType: blob.type || asset.mimeType } : {}),
+    ...(blob.size || asset.sizeBytes ? { sizeBytes: blob.size || asset.sizeBytes } : {}),
+  };
 };
 
 const uploadToProvider = async (
@@ -232,8 +280,8 @@ const uploadToProvider = async (
     original_filename: string;
   }>;
   if (!response.ok) throw new Error('Photo upload failed. Please try again.');
-  const mimeType = asset.mimeType as ListingPhotoMimeType;
-  if (!isSupportedPhotoMimeType(mimeType)) throw new Error('Unsupported photo type.');
+  const mimeType = asset.mimeType;
+  if (!mimeType || !isSupportedPhotoMimeType(mimeType)) throw new Error('Unsupported photo type.');
   return {
     publicId: body.public_id ?? upload.publicId,
     version: requireNumber(body.version),

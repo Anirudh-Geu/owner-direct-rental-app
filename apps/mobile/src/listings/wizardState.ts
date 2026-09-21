@@ -39,6 +39,11 @@ export interface ReviewAcceptanceState {
 
 export type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'retry' | 'conflict';
 
+export interface AuthoritativeSaveResult {
+  draft: ListingWizardDraft;
+  version: number;
+}
+
 export const requiredGuidedPhotoLabels: GuidedPhotoLabel[] = [
   'cover',
   'room',
@@ -196,6 +201,10 @@ export const ownerFacingSubmissionMessage = (
 export class SubmissionController<TResult> {
   private pending: Promise<TResult> | null = null;
 
+  get isPending() {
+    return Boolean(this.pending);
+  }
+
   submit(action: () => Promise<TResult>) {
     if (this.pending) return this.pending;
     this.pending = action().finally(() => {
@@ -205,12 +214,51 @@ export class SubmissionController<TResult> {
   }
 }
 
+export class DraftCreateIdempotencyController {
+  private key: string | null = null;
+
+  constructor(private readonly createKey: () => string) {}
+
+  current() {
+    this.key ??= this.createKey();
+    return this.key;
+  }
+
+  resolve() {
+    this.key = null;
+  }
+}
+
+export const shouldConfirmNavigation = (state: SaveState) =>
+  state === 'dirty' || state === 'saving' || state === 'retry' || state === 'conflict';
+
+export const canSubmitWithSaveState = (state: SaveState) =>
+  state !== 'retry' && state !== 'conflict' && state !== 'saving' && state !== 'dirty';
+
+export const guardedSubmit = <TResult>(input: {
+  autosave: Pick<ListingAutosaveController, 'flush' | 'state' | 'version'>;
+  acceptance: ReviewAcceptanceState;
+  controller: SubmissionController<TResult>;
+  submit: (body: PublisherDeclarationAcceptanceRequest) => Promise<TResult>;
+}) =>
+  input.controller.submit(async () => {
+    await input.autosave.flush();
+    if (!canSubmitWithSaveState(input.autosave.state)) {
+      throw new Error('Save this draft before submitting.');
+    }
+    const body = createSubmissionBody(input.autosave.version, input.acceptance);
+    if (!body) throw new Error('Accept the declaration and terms before submitting.');
+    return input.submit(body);
+  });
+
 export class ListingAutosaveController {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight: Promise<void> | null = null;
   private dirty = false;
-  private snapshot: ListingWizardDraft;
-  private currentVersion: number;
+  private localDraft: ListingWizardDraft;
+  private authoritativeDraft: ListingWizardDraft;
+  private authoritativeVersion: number;
+  private localRevision = 0;
 
   state: SaveState = 'idle';
 
@@ -219,35 +267,51 @@ export class ListingAutosaveController {
     private readonly save: (
       draft: ListingWizardDraft,
       version: number,
-    ) => Promise<{ draft: ListingWizardDraft; version: number }>,
-    private readonly options: { debounceMs: number; onChange?: (state: SaveState) => void },
+    ) => Promise<AuthoritativeSaveResult>,
+    private readonly options: {
+      debounceMs: number;
+      onChange?: (state: SaveState) => void;
+      onAuthoritative?: (
+        result: AuthoritativeSaveResult,
+        context: { applyToLocalDraft: boolean },
+      ) => void;
+    },
   ) {
-    this.snapshot = initial.draft;
-    this.currentVersion = initial.version;
+    this.localDraft = initial.draft;
+    this.authoritativeDraft = initial.draft;
+    this.authoritativeVersion = initial.version;
   }
 
   get draft() {
-    return this.snapshot;
+    return this.localDraft;
+  }
+
+  get savedDraft() {
+    return this.authoritativeDraft;
   }
 
   get version() {
-    return this.currentVersion;
+    return this.authoritativeVersion;
   }
 
   edit(next: ListingWizardDraft) {
     if (this.state === 'conflict') return;
-    this.snapshot = next;
+    this.localDraft = next;
+    this.localRevision += 1;
     this.dirty = true;
     this.setState('dirty');
     this.schedule();
   }
 
-  replaceAuthoritative(next: { draft: ListingWizardDraft; version: number }) {
+  replaceAuthoritative(next: AuthoritativeSaveResult) {
     this.cancelTimer();
-    this.snapshot = next.draft;
-    this.currentVersion = next.version;
+    this.localDraft = next.draft;
+    this.authoritativeDraft = next.draft;
+    this.authoritativeVersion = next.version;
+    this.localRevision += 1;
     this.dirty = false;
     this.setState('saved');
+    this.options.onAuthoritative?.(next, { applyToLocalDraft: true });
   }
 
   async flush() {
@@ -279,14 +343,20 @@ export class ListingAutosaveController {
   private saveNow() {
     if (this.inFlight) return this.inFlight;
     if (!this.dirty || this.state === 'conflict') return Promise.resolve();
-    const draftToSave = this.snapshot;
-    const versionToSave = this.currentVersion;
+    const draftToSave = this.localDraft;
+    const versionToSave = this.authoritativeVersion;
+    const revisionAtSaveStart = this.localRevision;
     this.dirty = false;
     this.setState('saving');
     this.inFlight = this.save(draftToSave, versionToSave)
       .then((result) => {
-        this.currentVersion = result.version;
-        this.snapshot = result.draft;
+        this.authoritativeVersion = result.version;
+        this.authoritativeDraft = result.draft;
+        const applyToLocalDraft = this.localRevision === revisionAtSaveStart;
+        if (applyToLocalDraft) {
+          this.localDraft = result.draft;
+        }
+        this.options.onAuthoritative?.(result, { applyToLocalDraft });
         this.setState(this.dirty ? 'dirty' : 'saved');
         if (this.dirty) this.schedule(0);
       })

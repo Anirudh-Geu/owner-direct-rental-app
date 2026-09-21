@@ -152,6 +152,118 @@ describe('Phase 3D mobile listing API client', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('respects signed upload MIME and size policy before provider upload', async () => {
+    const signedUpload: SignedListingPhotoUploadResponse = {
+      uploadUrl: 'https://cloudinary.test/upload',
+      provider: 'cloudinary',
+      publicId: 'folder/listing-1/photo',
+      resourceType: 'image',
+      expiresAt: '2026-09-21T00:05:00.000Z',
+      maxBytes: 500,
+      allowedMimeTypes: ['image/png'],
+      params: {
+        apiKey: 'public-key',
+        timestamp: 1770000000,
+        signature: 's'.repeat(40),
+        publicId: 'folder/listing-1/photo',
+        overwrite: false,
+        uniqueFilename: false,
+        useFilename: false,
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }) })),
+    );
+    const { uploadListingPhoto } = await import('./listingApi');
+    const directUpload = vi.fn();
+
+    await expect(
+      uploadListingPhoto(
+        'token',
+        'listing-1',
+        {
+          uri: 'file:///room.jpg',
+          fileName: 'room.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 1000,
+        },
+        'room',
+        directUpload,
+      ),
+    ).rejects.toThrow(/under|not allowed/);
+    expect(directUpload).not.toHaveBeenCalled();
+  });
+
+  it('resolves optional picker metadata before signing instead of rejecting immediately', async () => {
+    const signedUpload: SignedListingPhotoUploadResponse = {
+      uploadUrl: 'https://cloudinary.test/upload',
+      provider: 'cloudinary',
+      publicId: 'folder/listing-1/photo',
+      resourceType: 'image',
+      expiresAt: '2026-09-21T00:05:00.000Z',
+      maxBytes: 20_000_000,
+      allowedMimeTypes: ['image/jpeg'],
+      params: {
+        apiKey: 'public-key',
+        timestamp: 1770000000,
+        signature: 's'.repeat(40),
+        publicId: 'folder/listing-1/photo',
+        overwrite: false,
+        uniqueFilename: false,
+        useFilename: false,
+      },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, data: { media: { id: 'media-1' } } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            data: { results: [{ id: 'media-1', guidedLabel: 'room' }], orderVersion: 3 },
+          }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const { uploadListingPhoto } = await import('./listingApi');
+    const directUpload = vi.fn(async () => ({
+      publicId: signedUpload.publicId,
+      version: 123,
+      signature: 'c'.repeat(40),
+      resourceType: 'image' as const,
+      format: 'jpg' as const,
+      mimeType: 'image/jpeg' as const,
+      bytes: 1200,
+      width: 1200,
+      height: 800,
+      originalFilename: 'room.jpg',
+    }));
+
+    const media = await uploadListingPhoto(
+      'token',
+      'listing-1',
+      { uri: 'file:///room.jpg', fileName: 'room.jpg' },
+      'room',
+      directUpload,
+      async () => ({ mimeType: 'image/jpeg', sizeBytes: 1200 }),
+    );
+
+    expect(media.orderVersion).toBe(3);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://api.test/api/v1/listings/listing-1/media/sign',
+      expect.objectContaining({ body: expect.stringContaining('"sizeBytes":1200') }),
+    );
+  });
+
   it('surfaces media reorder version conflicts without hiding the error code', async () => {
     vi.stubGlobal(
       'fetch',
