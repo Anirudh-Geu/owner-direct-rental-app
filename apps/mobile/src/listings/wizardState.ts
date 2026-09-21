@@ -1,0 +1,339 @@
+import {
+  categorySpecificRequiredFieldKeys,
+  currentPublisherDeclaration,
+  getMissingListingRequiredFields,
+  guidedPhotoLabels,
+  listingCategories,
+  listingCategoryLabels,
+  type GuidedPhotoLabel,
+  type ListingCategory,
+  type ListingDraftUpdateRequest,
+  type ListingRequiredFieldSource,
+  type MissingField,
+  type OwnerListingDto,
+  type OwnerMediaDto,
+  type PublisherDeclarationAcceptanceRequest,
+} from '@rental/contracts';
+
+export const wizardSteps = [
+  'type',
+  'location',
+  'costs',
+  'details',
+  'amenities',
+  'photos',
+  'review',
+] as const;
+
+export type WizardStep = (typeof wizardSteps)[number];
+export type ListingDraftFields = OwnerListingDto['draft'];
+
+export interface ListingWizardDraft extends ListingDraftFields {
+  category: ListingCategory;
+}
+
+export interface ReviewAcceptanceState {
+  declarationAccepted: boolean;
+  termsAccepted: boolean;
+}
+
+export type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'retry' | 'conflict';
+
+export const requiredGuidedPhotoLabels: GuidedPhotoLabel[] = [
+  'cover',
+  'room',
+  'bathroom',
+  'exterior',
+];
+
+export const guidedPhotoLabelText: Record<GuidedPhotoLabel, string> = {
+  cover: 'Cover',
+  room: 'Room',
+  bathroom: 'Bathroom',
+  exterior: 'Exterior',
+  kitchen: 'Kitchen',
+  common_area: 'Common area',
+  other: 'Other',
+};
+
+export const categoryText = Object.fromEntries(
+  listingCategories.map((category) => [category, listingCategoryLabels[category].en]),
+) as Record<ListingCategory, string>;
+
+export const amenitiesCatalog = [
+  { key: 'wifi', label: 'Wi-Fi' },
+  { key: 'laundry', label: 'Laundry' },
+  { key: 'power_backup', label: 'Power backup' },
+  { key: 'water_supply', label: 'Water supply' },
+  { key: 'security', label: 'Security' },
+  { key: 'lift', label: 'Lift' },
+] as const;
+
+export const createInitialDraft = (category: ListingCategory = 'flat'): ListingWizardDraft => ({
+  category,
+  location: {
+    publicLocationMode: 'near_landmark',
+  },
+  cost: {},
+  details: {},
+  policies: {
+    tenantPreference: [],
+    houseRules: [],
+  },
+  amenities: [],
+  zeroBrokerageClaimed: false,
+});
+
+export const draftFromListing = (listing: OwnerListingDto): ListingWizardDraft => ({
+  category: listing.category,
+  ...listing.draft,
+});
+
+export const toUpdateRequest = (
+  draft: ListingWizardDraft,
+  version: number,
+): ListingDraftUpdateRequest =>
+  removeEmpty({
+    version,
+    category: draft.category,
+    title: draft.title,
+    description: draft.description,
+    location: draft.location,
+    cost: draft.cost,
+    details: draft.details,
+    policies: draft.policies,
+    amenities: draft.amenities,
+    units: draft.units,
+    zeroBrokerageClaimed: draft.zeroBrokerageClaimed,
+  }) as ListingDraftUpdateRequest;
+
+export const visibleDetailFieldsForCategory = (category: ListingCategory) =>
+  categorySpecificRequiredFieldKeys[category].filter((key) => key.startsWith('details.'));
+
+export const hasPublisherAccess = (roles: readonly string[], activeRole: string) =>
+  (activeRole === 'owner' || activeRole === 'pg_manager') &&
+  (roles.includes('owner') || roles.includes('pg_manager'));
+
+export const missingGuidedPhotoLabels = (media: readonly Pick<OwnerMediaDto, 'guidedLabel'>[]) => {
+  const readyLabels = new Set(media.map((item) => item.guidedLabel).filter(Boolean));
+  const missing = requiredGuidedPhotoLabels.filter((label) => !readyLabels.has(label));
+  if (!readyLabels.has('kitchen') && !readyLabels.has('common_area')) {
+    missing.push('kitchen');
+  }
+  return missing;
+};
+
+export const hasNoDocumentUploadSurface = (labels: readonly GuidedPhotoLabel[] = guidedPhotoLabels) =>
+  labels.every(
+    (label) =>
+      !/aadhaar|registry|lease|document|proof|bill|tax|identity|ownership|authorization/i.test(
+        label,
+      ),
+  );
+
+export const getWizardMissingFields = (
+  draft: ListingWizardDraft,
+  media: readonly Pick<OwnerMediaDto, 'guidedLabel'>[],
+  acceptance: ReviewAcceptanceState,
+): MissingField[] => {
+  const source = removeEmpty({
+    ...draft,
+    publisherRole: 'property_owner',
+    publisherDeclarationAccepted: acceptance.declarationAccepted,
+    termsAccepted: acceptance.termsAccepted,
+    guidedPhotoLabels: media
+      .map((item) => item.guidedLabel)
+      .filter((label): label is GuidedPhotoLabel => Boolean(label)),
+  }) as ListingRequiredFieldSource;
+  const missing = getMissingListingRequiredFields(source);
+  const guidedMissing = missingGuidedPhotoLabels(media);
+  if (!guidedMissing.length) {
+    return missing.filter((field) => field.key !== 'photos.requiredGuidedSet');
+  }
+  return missing;
+};
+
+export const createSubmissionBody = (
+  version: number,
+  acceptance: ReviewAcceptanceState,
+): PublisherDeclarationAcceptanceRequest | null => {
+  if (!acceptance.declarationAccepted || !acceptance.termsAccepted) return null;
+  return {
+    version,
+    declarationAccepted: true,
+    declarationTextVersion: currentPublisherDeclaration.version,
+    termsAccepted: true,
+  };
+};
+
+export const privateAddressAppearsInSubmissionSuccess = (
+  message: string,
+  draft: Pick<ListingWizardDraft, 'location'>,
+) => {
+  const address = draft.location?.address;
+  const privateParts = [
+    address?.addressLine1,
+    address?.addressLine2,
+    address?.postalCode,
+    address?.landmarkText,
+  ].filter((part): part is string => Boolean(part?.trim()));
+  return privateParts.some((part) => message.toLowerCase().includes(part.toLowerCase()));
+};
+
+export const ownerFacingSubmissionMessage = (
+  result: { status: string; manualReviewRequired: boolean; messages: string[] },
+  draft: Pick<ListingWizardDraft, 'location'>,
+) => {
+  const message =
+    result.status === 'draft'
+      ? result.messages[0] ?? 'Some required details are missing. Your draft was not published.'
+      : result.manualReviewRequired
+        ? 'Your listing was submitted for manual review. Private address details remain hidden from public listing views.'
+        : 'Your listing is live. Private address details remain hidden from public listing views.';
+  return privateAddressAppearsInSubmissionSuccess(message, draft) ? 'Listing submitted.' : message;
+};
+
+export class SubmissionController<TResult> {
+  private pending: Promise<TResult> | null = null;
+
+  submit(action: () => Promise<TResult>) {
+    if (this.pending) return this.pending;
+    this.pending = action().finally(() => {
+      this.pending = null;
+    });
+    return this.pending;
+  }
+}
+
+export class ListingAutosaveController {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private inFlight: Promise<void> | null = null;
+  private dirty = false;
+  private snapshot: ListingWizardDraft;
+  private currentVersion: number;
+
+  state: SaveState = 'idle';
+
+  constructor(
+    initial: { draft: ListingWizardDraft; version: number },
+    private readonly save: (
+      draft: ListingWizardDraft,
+      version: number,
+    ) => Promise<{ draft: ListingWizardDraft; version: number }>,
+    private readonly options: { debounceMs: number; onChange?: (state: SaveState) => void },
+  ) {
+    this.snapshot = initial.draft;
+    this.currentVersion = initial.version;
+  }
+
+  get draft() {
+    return this.snapshot;
+  }
+
+  get version() {
+    return this.currentVersion;
+  }
+
+  edit(next: ListingWizardDraft) {
+    if (this.state === 'conflict') return;
+    this.snapshot = next;
+    this.dirty = true;
+    this.setState('dirty');
+    this.schedule();
+  }
+
+  replaceAuthoritative(next: { draft: ListingWizardDraft; version: number }) {
+    this.cancelTimer();
+    this.snapshot = next.draft;
+    this.currentVersion = next.version;
+    this.dirty = false;
+    this.setState('saved');
+  }
+
+  async flush() {
+    this.cancelTimer();
+    if (this.inFlight) await this.inFlight;
+    while (this.dirty && this.state !== 'conflict' && this.state !== 'retry') {
+      await this.saveNow();
+      if (this.inFlight) await this.inFlight;
+    }
+  }
+
+  retry() {
+    if (this.state !== 'retry') return;
+    this.setState('dirty');
+    this.schedule(0);
+  }
+
+  dispose() {
+    this.cancelTimer();
+  }
+
+  private schedule(delay = this.options.debounceMs) {
+    this.cancelTimer();
+    this.timer = setTimeout(() => {
+      void this.saveNow();
+    }, delay);
+  }
+
+  private saveNow() {
+    if (this.inFlight) return this.inFlight;
+    if (!this.dirty || this.state === 'conflict') return Promise.resolve();
+    const draftToSave = this.snapshot;
+    const versionToSave = this.currentVersion;
+    this.dirty = false;
+    this.setState('saving');
+    this.inFlight = this.save(draftToSave, versionToSave)
+      .then((result) => {
+        this.currentVersion = result.version;
+        this.snapshot = result.draft;
+        this.setState(this.dirty ? 'dirty' : 'saved');
+        if (this.dirty) this.schedule(0);
+      })
+      .catch((error: unknown) => {
+        if (isVersionConflict(error)) {
+          this.dirty = false;
+          this.setState('conflict');
+          return;
+        }
+        this.dirty = true;
+        this.setState('retry');
+      })
+      .finally(() => {
+        this.inFlight = null;
+      });
+    return this.inFlight;
+  }
+
+  private cancelTimer() {
+    if (!this.timer) return;
+    clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private setState(next: SaveState) {
+    this.state = next;
+    this.options.onChange?.(next);
+  }
+}
+
+const isVersionConflict = (error: unknown) =>
+  typeof error === 'object' &&
+  error !== null &&
+  'code' in error &&
+  (error as { code?: unknown }).code === 'VERSION_CONFLICT';
+
+const removeEmpty = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(removeEmpty).filter((item) => item !== undefined);
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value)
+      .map(([key, item]) => [key, removeEmpty(item)] as const)
+      .filter(([, item]) => item !== undefined);
+    if (!entries.length) return undefined;
+    return Object.fromEntries(entries);
+  }
+  if (typeof value === 'string' && !value.trim()) return undefined;
+  return value;
+};

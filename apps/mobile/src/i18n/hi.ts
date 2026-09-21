@@ -28,6 +28,7 @@ export const hi = {
     phoneVerified: 'फोन सत्यापित',
     activeRole: 'सक्रिय भूमिका',
     marketingConsent: 'मार्केटिंग संदेश डिफॉल्ट रूप से बंद',
+    createListing: 'प्रॉपर्टी पोस्ट करें',
     deleteAccount: 'खाता हटाने का अनुरोध',
     signOut: 'साइन आउट',
     resendReady: 'टाइमर के बाद आप दूसरा OTP मांग सकते हैं।',

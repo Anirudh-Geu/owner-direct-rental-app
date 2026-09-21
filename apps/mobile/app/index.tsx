@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { router } from 'expo-router';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { Locale, SelfSelectableRole, UserDto } from '@rental/contracts';
 import { createSession, recordAgeDeclaration, recordConsent, requestAccountDeletion, switchRole, type DeviceInfo, type SessionEnvelope } from '../src/auth/api';
@@ -123,7 +124,7 @@ export default function Home() {
     return <AgeDeclaration text={text} busy={busy} message={message} error={error} onAccept={acceptAge} onDelete={deleteAccount} onSignOut={signOut} />;
   }
   if (session) {
-    return <Settings text={text} user={session.user} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} />;
+    return <Settings text={text} user={session.user} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} onCreateListing={() => router.push('/listing-wizard' as never)} />;
   }
 
   return (
@@ -201,7 +202,8 @@ function Settings({
   error,
   onRole,
   onDelete,
-  onSignOut
+  onSignOut,
+  onCreateListing
 }: {
   text: OnboardingText;
   user: UserDto;
@@ -211,7 +213,9 @@ function Settings({
   onRole: (role: SelfSelectableRole) => void;
   onDelete: () => void;
   onSignOut: () => void;
+  onCreateListing: () => void;
 }) {
+  const canPost = user.activeRole === 'owner' || user.activeRole === 'pg_manager';
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text accessibilityRole="header" style={styles.title}>
@@ -230,6 +234,7 @@ function Settings({
           </Pressable>
         ))}
       </View>
+      {canPost && <PrimaryButton title={text.createListing} busy={busy} onPress={onCreateListing} />}
       <PrimaryButton title={text.deleteAccount} busy={busy} onPress={onDelete} danger />
       <PrimaryButton title={text.signOut} busy={busy} onPress={onSignOut} />
       <Feedback message={message} error={error} />

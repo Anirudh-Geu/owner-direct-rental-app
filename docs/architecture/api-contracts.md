@@ -172,9 +172,29 @@ Publication-critical decisions are made from one authoritative MongoDB transacti
 
 The built-in automated-check provider is deterministic and replaceable. Current real checks cover required-field completeness, required ready guided-photo coverage, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/fraud wording, prohibited document/evidence wording, contact information in listing text, implausible numeric values, category/detail inconsistencies, and basic ready-photo metadata such as tiny or extreme-aspect images. Phase 3C does not run AI moderation, OCR, computer vision, perceptual hashing, external content moderation, external ownership verification, or any fabricated risk/moderation score.
 
-### 5.4 Future Phase 3+ Listing, Units, and Media API
+### 5.4 Phase 3D Mobile Listing Wizard
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, or Phase 3C:
+Implemented in `apps/mobile` for authenticated users whose active role is `owner` or `pg_manager`. Phase 3D is a mobile client implementation over the Phase 3A-3C private APIs; it does not introduce new trusted backend behavior or weaken existing server validation.
+
+The mobile wizard steps are:
+
+- Listing type: supported contract categories only.
+- Location: private exact address fields plus separate public location/landmark label. Exact address is owner/private data and is not shown in review-success copy or public-facing messages.
+- Rent and costs: base rent, deposit, maintenance, meal charge, utility charging fields, and contract-supported recurring charge fields where applicable.
+- Property details: category-specific contract fields such as BHK, room type, sharing count, room count, bathrooms, furnishing, floor, size, availability date, and availability booleans.
+- Amenities and policies: supported amenities, family/bachelor preference, parking, bathroom/kitchen/cooking/meals/visitor/curfew/house-rule fields, and zero-brokerage claim. Unsupported discriminatory policy fields are not added.
+- Photos: Expo image picker selection, local raster validation when available, backend signed upload request, direct provider upload, backend completion, authoritative media re-fetch, guided labels, reorder, delete, retry, and media order-version conflict handling.
+- Review and submit: owner-facing summary, missing required fields/photos, current declaration text/version, explicit declaration and terms acceptance, stable per-attempt idempotency key, duplicate-submit prevention, and safe result handling for `live`, `manual_review`, validation failure remaining in `draft`, version conflict, state conflict, idempotency conflict, authentication, and authorization errors.
+
+Autosave uses optimistic listing versions. The mobile client debounces ordinary edits, allows only one in-flight autosave mutation per listing, coalesces edits made while a save is pending, and updates the local version only from successful authoritative server responses. `VERSION_CONFLICT` moves the wizard into a conflict state and asks the user to reload/resolve instead of overwriting server state. Failed saves remain retryable and are never displayed as saved.
+
+Resume stores only a non-sensitive local reference to a known draft ID, category, version, step, and timestamp. Full draft data, private exact address, access tokens, provider signatures, and secrets are not stored as wizard resume payloads. On resume/reconnect, the server draft and media list are fetched as authoritative state. Because `/listings/mine` exists, Phase 3D can resume server drafts for the signed-in publisher; no insecure local draft-list workaround is used.
+
+Phase 3D deliberately continues the low-friction posting decision. It does not add ownership-document, identity-document, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document upload UI or API calls.
+
+### 5.5 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, or Phase 3D:
 
 | Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
 | ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |

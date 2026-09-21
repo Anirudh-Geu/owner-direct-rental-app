@@ -65,13 +65,13 @@ The first public release uses a polished accessible light theme. Full dark mode 
 | --- | --- | --- | --- |
 | Owner dashboard | Overview inventory/leads/tasks | Add listing, renew, open leads | Empty, automated check, pending manual review, stale reminders |
 | Listings | Manage listings | Edit, pause, renew, mark rented, republish | Draft/automated check/pending manual review/live/reported/hidden/rejected/expired/suspended/occupied |
-| Listing wizard step 1 | Category and publisher role | Select property owner or PG manager, save/next | Validation |
-| Listing wizard step 2 | Address and map pin | Pin, manual address | Location denied, geocode failure |
-| Listing wizard step 3 | Property/unit details | Add room/unit | Category-specific validation |
-| Listing wizard step 4 | Cost and availability | Enter charges | Calculated totals, invalid amount |
-| Listing wizard step 5 | Amenities and policies | Select rules/preferences | Missing required policy |
-| Listing wizard step 6 | Guided photos | Upload required photos | Permission denied, upload progress, retry |
-| Listing wizard step 7 | Preview, declaration, and submit | Accept declaration, submit for automated check | Declaration required, OTP required, automated check, manual review branch |
+| Listing wizard step 1 | Select contract-supported category | Choose flat, PG/hostel bed, shared room, independent room, studio/1RK, or independent house | Validation, role-gated entry |
+| Listing wizard step 2 | Enter private address and public location label | Save exact address, set public landmark/locality label | Private-address explanation, autosave, version conflict |
+| Listing wizard step 3 | Enter rent and costs | Enter rent, deposit, maintenance, meal and utility charges | Autosave, invalid amount, retry |
+| Listing wizard step 4 | Enter property details | Complete category-specific fields | Category-specific validation, autosave, conflict |
+| Listing wizard step 5 | Add amenities and supported policies | Select amenities, parking, family/bachelor preference, zero brokerage | Missing required policy, no unsupported discriminatory fields |
+| Listing wizard step 6 | Guided photos | Select photo, upload, reorder, delete | Permission denied, upload progress, retry, media order conflict |
+| Listing wizard step 7 | Review, declaration, and submit | Accept declaration/terms, submit for automated check | Missing fields/photos, double-submit prevention, live/manual-review/draft validation result |
 | Review status | Track automated/manual moderation | Respond to changes | Automated check, pending manual review, changes requested, rejected, live |
 | Unit/bed inventory | Manage PG availability | Change bed count, duplicate type | Version conflict, stale due |
 | Leads | Manage seekers | Open request/chat/visit | New, unread, no-response risk |
