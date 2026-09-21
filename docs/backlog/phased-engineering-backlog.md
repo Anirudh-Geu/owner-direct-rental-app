@@ -96,7 +96,7 @@ Exit criteria:
 
 Phase 3D status note: the mobile owner/PG-manager listing wizard now creates and resumes private drafts, autosaves with optimistic versions, uploads guided photos through the signed media pipeline, shows required-field/photo progress, captures declaration/terms acceptance, and submits through the Phase 3C endpoint.
 
-Phase 3E status note: the admin review queue and decision workflow now lets authorized moderators/administrators review listings in `manual_review` and apply auditable, idempotent, optimistic-version checked `approve`, `request_changes`, and `reject` decisions. Remaining Phase 3+/later work still includes owner operations, material edit review rules, public discovery/search integration, reports/appeals, broader trust-and-fraud operations, and production deployment/provider configuration.
+Phase 3E status note: the admin review queue and decision workflow now lets authorized moderators/administrators review listings in `manual_review` and apply auditable, idempotent, optimistic-version checked `approve`, `request_changes`, and `reject` decisions. Queue reason filters use only the authoritative latest automated-check run, invalid cursors fail closed with validation errors, and the admin web keeps bearer tokens session-scoped while persisting only a non-secret browser installation UUID. Remaining Phase 3+/later work still includes owner operations, material edit review rules, public discovery/search integration, reports/appeals, broader trust-and-fraud operations, hardened production admin MFA/session infrastructure, and production deployment/provider configuration.
 
 ## Phase 4 Discovery, Search, Map, Favorites, Saved Searches
 

@@ -21,6 +21,7 @@ import type {
   ListingSubmissionStoredResult,
   StoredListing,
 } from './repository.js';
+import { InvalidReviewCursorError } from './repository.js';
 
 export class InMemoryListingRepository implements ListingRepository {
   private readonly listings = new Map<string, StoredListing>();
@@ -383,9 +384,13 @@ export class InMemoryListingRepository implements ListingRepository {
   async listReviewQueue(input: AdminListingReviewFilters) {
     const reasonListingIds = input.reasonCode
       ? new Set(
-          [...this.checks.values()]
-            .filter((check) => check.reasonCodes.includes(input.reasonCode!))
-            .map((check) => check.propertyId),
+          [...this.listings.values()]
+            .filter((listing) => {
+              if (!listing.latestAutomatedCheckRunId) return false;
+              const latest = this.checks.get(listing.latestAutomatedCheckRunId);
+              return latest?.reasonCodes.includes(input.reasonCode!) === true;
+            })
+            .map((listing) => listing.id),
         )
       : undefined;
     const sorted = [...this.listings.values()]
@@ -523,6 +528,33 @@ export class InMemoryListingRepository implements ListingRepository {
     this.listings.set(id, { ...current, status });
   }
 
+  setListingSubmittedAtForTest(id: string, submittedAt: Date) {
+    const current = this.listings.get(id);
+    if (!current) throw new Error('Listing not found');
+    this.listings.set(id, { ...current, submittedAt, updatedAt: submittedAt });
+  }
+
+  addHistoricalAutomatedCheckForTest(input: {
+    listingId: string;
+    reasonCodes: StoredAutomatedCheckRun['reasonCodes'];
+  }) {
+    const current = this.listings.get(input.listingId);
+    if (!current) throw new Error('Listing not found');
+    const id = opaqueId();
+    this.checks.set(id, {
+      id,
+      runId: id,
+      propertyId: input.listingId,
+      triggeredBy: current.ownerId,
+      trigger: 'submit',
+      result: 'manual_review',
+      reasonCodes: input.reasonCodes,
+      messages: input.reasonCodes,
+      createdAt: new Date((current.submittedAt ?? current.updatedAt).getTime() - 60_000),
+    });
+    return id;
+  }
+
   listAuditEventsForTest(listingId: string) {
     return this.audits.filter((event) => event.propertyId === listingId);
   }
@@ -575,13 +607,18 @@ const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string }
       submittedAt?: unknown;
       id?: unknown;
     };
-    if (typeof parsed.submittedAt === 'string' && typeof parsed.id === 'string') {
+    if (
+      typeof parsed.submittedAt === 'string' &&
+      Number.isFinite(Date.parse(parsed.submittedAt)) &&
+      typeof parsed.id === 'string' &&
+      /^[A-Za-z0-9._:-]+$/.test(parsed.id)
+    ) {
       return { submittedAt: parsed.submittedAt, id: parsed.id };
     }
   } catch {
-    return undefined;
+    throw new InvalidReviewCursorError();
   }
-  return undefined;
+  throw new InvalidReviewCursorError();
 };
 
 const isAfterReviewCursor = (

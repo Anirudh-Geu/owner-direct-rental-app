@@ -15,6 +15,7 @@ import {
 import { opaqueId } from '../auth/hash.js';
 import { getMediaModels, toStoredMediaAsset } from '../media/mongooseRepository.js';
 import { fingerprintForListing } from './fingerprints.js';
+import { InvalidReviewCursorError } from './repository.js';
 import type {
   ListingDraftData,
   ListingRepository,
@@ -318,6 +319,7 @@ const automatedCheckSchema = new Schema<AutomatedCheckDocument>(
 );
 automatedCheckSchema.index({ propertyId: 1, createdAt: -1 });
 automatedCheckSchema.index({ result: 1, createdAt: -1 });
+automatedCheckSchema.index({ reasonCodes: 1, _id: 1 });
 
 const submissionIdempotencySchema = new Schema<ListingSubmissionIdempotencyDocument>(
   {
@@ -914,19 +916,24 @@ export class MongooseListingRepository implements ListingRepository {
   }
 
   async listReviewQueue(input: AdminListingReviewFilters) {
-    const propertyIdsForReason = input.reasonCode
-      ? await this.models.AutomatedCheck.distinct('propertyId', {
-          reasonCodes: input.reasonCode,
-        })
+    const latestCheckIdsForReason = input.reasonCode
+      ? (
+          await this.models.AutomatedCheck.find({ reasonCodes: input.reasonCode })
+            .select({ _id: 1 })
+            .lean<Pick<AutomatedCheckDocument, '_id'>[]>()
+        ).map((record) => record._id.toString())
       : undefined;
     const direction = input.order === 'oldest' ? 1 : -1;
     const cursor = input.cursor ? decodeReviewCursor(input.cursor) : undefined;
     const submittedAtCursor = cursor ? new Date(cursor.submittedAt) : undefined;
+    if (cursor && !Types.ObjectId.isValid(cursor.id)) {
+      throw new InvalidReviewCursorError();
+    }
     const filter: Record<string, unknown> = {
       status: 'manual_review',
       ...(input.category ? { category: input.category } : {}),
-      ...(propertyIdsForReason ? { _id: { $in: propertyIdsForReason } } : {}),
-      ...(cursor && submittedAtCursor && Types.ObjectId.isValid(cursor.id)
+      ...(latestCheckIdsForReason ? { latestAutomatedCheckRunId: { $in: latestCheckIdsForReason } } : {}),
+      ...(cursor && submittedAtCursor
         ? {
             $or:
               input.order === 'oldest'
@@ -1344,19 +1351,24 @@ const encodeReviewCursor = (listing: StoredListing) =>
     'utf8',
   ).toString('base64url');
 
-const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string } | undefined => {
+const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string } => {
   try {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
       submittedAt?: unknown;
       id?: unknown;
     };
-    if (typeof parsed.submittedAt === 'string' && typeof parsed.id === 'string') {
+    if (
+      typeof parsed.submittedAt === 'string' &&
+      Number.isFinite(Date.parse(parsed.submittedAt)) &&
+      typeof parsed.id === 'string' &&
+      /^[A-Za-z0-9._:-]+$/.test(parsed.id)
+    ) {
       return { submittedAt: parsed.submittedAt, id: parsed.id };
     }
   } catch {
-    return undefined;
+    throw new InvalidReviewCursorError();
   }
-  return undefined;
+  throw new InvalidReviewCursorError();
 };
 
 const locationIndexFields = (draft: ListingDraftData): PropertyDocument['location'] => {

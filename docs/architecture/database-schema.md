@@ -244,7 +244,7 @@ Indexes:
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E queue indexes support active `manual_review` lookup and stable submitted-time cursor pagination.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, and stable submitted-time cursor pagination.
 
 ### 3.6 `publisherDeclarations`
 
@@ -286,9 +286,9 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 }
 ```
 
-Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`
+Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`, `{ reasonCodes: 1, _id: 1 }`
 
-Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented.
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E review queue reason filtering first bounds candidate check IDs by `{ reasonCodes: 1, _id: 1 }` and then matches listings only when `properties.latestAutomatedCheckRunId` references one of those checks; historical runs do not qualify a listing for a current reason filter.
 
 ### 3.7.1 `listingSubmissionIdempotencyKeys`
 
@@ -597,7 +597,7 @@ Durable idempotency records for `POST /api/v1/admin/listing-reviews/:id/decision
 
 Indexes: unique `{ key: 1 }`, `{ actorId: 1, listingId: 1, updatedAt: -1 }`
 
-The request fingerprint covers actor, listing, endpoint, method, and the decision request body. Same-key identical retries replay stored success or stored error outcomes. Reusing a key for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. The listing update, `reviewDecisions` insert, `listingAuditEvents` insert, and stored idempotency result are committed in one MongoDB transaction.
+The request fingerprint covers actor, listing, endpoint, method, and the decision request body. Same-key identical retries replay stored success or stored error outcomes. Temporary `in_progress` duplicate-key races are retried by the service until the stored result is visible, so simultaneous identical requests converge without duplicate transitions, decisions, or audit events. Reusing a key for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. The listing update, `reviewDecisions` insert, `listingAuditEvents` insert, and stored idempotency result are committed in one MongoDB transaction.
 
 ### 3.20 `appeals`
 

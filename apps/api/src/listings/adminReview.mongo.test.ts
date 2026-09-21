@@ -243,6 +243,50 @@ afterAll(async () => {
 });
 
 describe('Phase 3E Mongo-backed review decisions', () => {
+  it('filters queue reasons only through the latest automated check run', async () => {
+    const context = await createMongoReviewTestApp();
+    const review = await createManualReviewListing(context, '804');
+    await getListingModels().AutomatedCheck.create({
+      runId: `old-check-${review.listingId}`,
+      propertyId: review.listingId,
+      triggeredBy: 'test-owner',
+      trigger: 'submit',
+      result: 'manual_review',
+      reasonCodes: ['duplicate_listing_signal'],
+      messages: ['Old duplicate signal'],
+      createdAt: new Date('2026-09-21T07:00:00.000Z'),
+    });
+
+    const oldReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=duplicate_listing_signal')
+      .set('Authorization', moderatorToken);
+    const currentReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=contact_info_in_text')
+      .set('Authorization', moderatorToken);
+
+    expect(oldReason.status).toBe(200);
+    expect(oldReason.body.data.results).toHaveLength(0);
+    expect(currentReason.body.data.results.map((item: { listingId: string }) => item.listingId)).toContain(
+      review.listingId,
+    );
+  });
+
+  it('rejects structurally invalid Mongo queue cursors', async () => {
+    const context = await createMongoReviewTestApp();
+    await createManualReviewListing(context, '805');
+    const structurallyInvalid = Buffer.from(
+      JSON.stringify({ submittedAt: '2026-09-21T08:00:00.000Z', id: 'not-an-object-id' }),
+      'utf8',
+    ).toString('base64url');
+
+    const response = await request(context.app)
+      .get(`/api/v1/admin/listing-reviews?cursor=${encodeURIComponent(structurallyInvalid)}`)
+      .set('Authorization', moderatorToken);
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe('VALIDATION_FAILED');
+  });
+
   it('persists listing state, decision, idempotency, and audit atomically', async () => {
     const context = await createMongoReviewTestApp();
     const review = await createManualReviewListing(context, '801');
@@ -273,6 +317,46 @@ describe('Phase 3E Mongo-backed review decisions', () => {
 
     expect(decided.status).toBe(200);
     expect(replay.body.data).toEqual(decided.body.data);
+    expect(listing).toMatchObject({ status: 'live', version: 3 });
+    expect(decisions).toBe(1);
+    expect(idempotency).toBe(1);
+    expect(audit).toBe(1);
+  });
+
+  it('converges simultaneous identical same-key decisions without duplicate writes', async () => {
+    const context = await createMongoReviewTestApp();
+    const review = await createManualReviewListing(context, '806');
+    const body = { decision: 'approve', reasonCode: 'meets_policy', expectedVersion: review.version };
+
+    const [first, second] = await Promise.all([
+      request(context.app)
+        .post(`/api/v1/admin/listing-reviews/${review.listingId}/decisions`)
+        .set('Authorization', moderatorToken)
+        .set('Idempotency-Key', 'mongo-review-same-key-806')
+        .send(body),
+      request(context.app)
+        .post(`/api/v1/admin/listing-reviews/${review.listingId}/decisions`)
+        .set('Authorization', moderatorToken)
+        .set('Idempotency-Key', 'mongo-review-same-key-806')
+        .send(body),
+    ]);
+    const models = getListingModels();
+    const [listing, decisions, idempotency, audit] = await Promise.all([
+      models.Property.findById(review.listingId).lean<{ status: string; version: number } | null>(),
+      models.ReviewDecision.countDocuments({ targetId: review.listingId }),
+      models.ListingReviewDecisionIdempotency.countDocuments({
+        key: 'mongo-review-same-key-806',
+        status: 'stored',
+      }),
+      models.ListingAuditEvent.countDocuments({
+        propertyId: review.listingId,
+        action: 'moderation_decision_applied',
+      }),
+    ]);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(second.body.data).toEqual(first.body.data);
     expect(listing).toMatchObject({ status: 'live', version: 3 });
     expect(decisions).toBe(1);
     expect(idempotency).toBe(1);

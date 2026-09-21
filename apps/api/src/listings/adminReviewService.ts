@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type {
   AdminGuidedPhotoSummary,
+  AdminReviewDecisionListingDto,
+  AdminReviewListingDto,
   AdminListingReviewDecisionRequest,
   AdminListingReviewDecisionResponse,
   AdminListingReviewFilters,
@@ -22,6 +24,7 @@ import type {
   StoredListing,
   StoredReviewDecision,
 } from './repository.js';
+import { InvalidReviewCursorError } from './repository.js';
 
 export class AdminListingReviewService {
   constructor(
@@ -32,7 +35,15 @@ export class AdminListingReviewService {
   ) {}
 
   async listQueue(input: AdminListingReviewFilters): Promise<AdminListingReviewQueueResponse> {
-    const page = await this.listings.listReviewQueue(input);
+    let page: Awaited<ReturnType<ListingRepository['listReviewQueue']>>;
+    try {
+      page = await this.listings.listReviewQueue(input);
+    } catch (error) {
+      if (error instanceof InvalidReviewCursorError) {
+        throw new AppError(400, 'VALIDATION_FAILED', 'Review queue cursor is invalid');
+      }
+      throw error;
+    }
     const results = await Promise.all(page.results.map((snapshot) => this.toQueueItem(snapshot)));
     return { results, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   }
@@ -54,7 +65,7 @@ export class AdminListingReviewService {
     idempotencyKey: string,
     correlationId?: string,
   ): Promise<AdminListingReviewDecisionResponse> {
-    const result = await this.listings.decideListingReview({
+    const request = {
       actorId: actor.id,
       listingId,
       idempotencyKey,
@@ -64,7 +75,16 @@ export class AdminListingReviewService {
       ...(input.note ? { note: input.note } : {}),
       expectedVersion: input.expectedVersion,
       ...(correlationId ? { correlationId } : {}),
-    });
+    };
+    let result: Awaited<ReturnType<ListingRepository['decideListingReview']>> | undefined;
+    for (let attempt = 0; attempt < decisionReplayAttempts; attempt += 1) {
+      result = await this.listings.decideListingReview(request);
+      if (result.ok || result.reason !== 'in_progress') break;
+      await sleep(decisionReplayBackoffMs[attempt] ?? decisionReplayBackoffMs.at(-1)!);
+    }
+    if (!result) {
+      throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Moderation decision could not be completed');
+    }
     if (!result.ok) {
       throw new AppError(
         409,
@@ -82,7 +102,7 @@ export class AdminListingReviewService {
     }
     return {
       decision: toDecisionDto(result.stored.decision),
-      listing: toOwnerListingDto(result.stored.listing),
+      listing: toDecisionListingDto(result.stored.listing),
     };
   }
 
@@ -132,7 +152,7 @@ export class AdminListingReviewService {
     const media = await this.listActiveMedia(snapshot.listing);
     return {
       listing: {
-        ...toOwnerListingDto(snapshot.listing),
+        ...toAdminReviewListingDto(snapshot.listing),
         status: 'manual_review',
         ...(snapshot.listing.submittedAt
           ? { submittedAt: snapshot.listing.submittedAt.toISOString() }
@@ -152,7 +172,6 @@ export class AdminListingReviewService {
     return {
       publisherRole: snapshot.declaration?.publisherRole ?? snapshot.listing.publisherRole,
       phoneVerified: Boolean(user?.phoneVerifiedAt) || Boolean(snapshot.declaration),
-      ...(user?.phoneMasked ? { phoneMasked: user.phoneMasked } : {}),
       declarationTextVersion: snapshot.declaration?.declarationTextVersion ?? 'unknown',
       termsVersion: snapshot.declaration?.termsVersion ?? 'unknown',
       declaredAge18: snapshot.declaration?.declaredAge18 ?? false,
@@ -183,9 +202,8 @@ export class AdminListingReviewService {
   }
 }
 
-const toOwnerListingDto = (listing: StoredListing) => ({
+const toAdminReviewListingDto = (listing: StoredListing): AdminReviewListingDto => ({
   id: listing.id,
-  ownerId: listing.ownerId,
   category: listing.category,
   publisherRole: listing.publisherRole,
   status: listing.status,
@@ -204,7 +222,18 @@ const toOwnerListingDto = (listing: StoredListing) => ({
       : {}),
   }),
   version: listing.version,
+  ...(listing.submittedAt ? { submittedAt: listing.submittedAt.toISOString() } : {}),
   createdAt: listing.createdAt.toISOString(),
+  updatedAt: listing.updatedAt.toISOString(),
+});
+
+const toDecisionListingDto = (listing: StoredListing): AdminReviewDecisionListingDto => ({
+  id: listing.id,
+  category: listing.category,
+  publisherRole: listing.publisherRole,
+  status: listing.status,
+  version: listing.version,
+  ...(listing.submittedAt ? { submittedAt: listing.submittedAt.toISOString() } : {}),
   updatedAt: listing.updatedAt.toISOString(),
 });
 
@@ -218,7 +247,6 @@ const toRiskDto = (check: NonNullable<ListingReviewSnapshot['latestCheck']>) => 
 
 const toDecisionDto = (decision: StoredReviewDecision): AdminReviewDecisionRecord => ({
   id: decision.id,
-  actorId: decision.reviewerId,
   decision: decision.decision,
   fromStatus: decision.fromStatus,
   toStatus: decision.toStatus,
@@ -227,6 +255,14 @@ const toDecisionDto = (decision: StoredReviewDecision): AdminReviewDecisionRecor
   createdAt: decision.createdAt.toISOString(),
   ...(decision.correlationId ? { correlationId: decision.correlationId } : {}),
 });
+
+const decisionReplayAttempts = 6;
+const decisionReplayBackoffMs = [10, 25, 50, 100, 200, 300] as const;
+
+const sleep = (milliseconds: number) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
 
 const decisionRequestFingerprint = (input: {
   actorId: string;

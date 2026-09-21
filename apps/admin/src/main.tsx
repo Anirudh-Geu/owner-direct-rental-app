@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   BrowserRouter,
@@ -27,17 +27,20 @@ import {
 import { lightTheme } from '@rental/ui';
 import { z } from 'zod';
 import './styles.css';
-
-type Session = {
-  token: string;
-  user: UserDto;
-  permissions: string[];
-};
-
-type ApiError = { code: string; message: string; details?: unknown };
+import {
+  type AdminApiError,
+  type AdminSession,
+  createSingleFlightGuard,
+  getOrCreateInstallationId,
+  hasModerationDecision,
+  hasModerationRead,
+  isAuthExpiryError,
+  isConflictError,
+  loadAdminSession,
+  saveAdminSession,
+} from './adminSession.js';
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
-const sessionStorageKey = 'rental-admin-session';
 
 const reasonCodes = [
   'meets_policy',
@@ -169,18 +172,11 @@ type AdminCopy = { [Key in keyof (typeof copy)['en']]: string };
 const labelize = (value: string) => value.replaceAll('_', ' ');
 
 function useStoredSession() {
-  const [session, setSessionState] = useState<Session | null>(() => {
-    const stored = window.localStorage.getItem(sessionStorageKey);
-    if (!stored) return null;
-    try {
-      return JSON.parse(stored) as Session;
-    } catch {
-      return null;
-    }
-  });
-  const setSession = (next: Session | null) => {
-    if (next) window.localStorage.setItem(sessionStorageKey, JSON.stringify(next));
-    else window.localStorage.removeItem(sessionStorageKey);
+  const [session, setSessionState] = useState<AdminSession | null>(() =>
+    loadAdminSession(window.sessionStorage),
+  );
+  const setSession = (next: AdminSession | null) => {
+    saveAdminSession(window.sessionStorage, next);
     setSessionState(next);
   };
   return [session, setSession] as const;
@@ -217,8 +213,8 @@ function App() {
 }
 
 const SessionContext = React.createContext<{
-  session: Session | null;
-  setSession: (session: Session | null) => void;
+  session: AdminSession | null;
+  setSession: (session: AdminSession | null) => void;
   t: AdminCopy;
   language: Locale;
 } | null>(null);
@@ -232,7 +228,7 @@ const useAdmin = () => {
 function Protected({ children }: { children: React.ReactNode }) {
   const { session, t } = useAdmin();
   if (!session) return <Navigate to="/sign-in" replace />;
-  if (!session.permissions.includes('moderation:read')) {
+  if (!hasModerationRead(session)) {
     return (
       <Shell>
         <section className="state-panel">
@@ -268,7 +264,7 @@ function SignIn() {
   const { setSession, t } = useAdmin();
   const navigate = useNavigate();
   const [token, setToken] = useState('');
-  const [error, setError] = useState<ApiError | null>(null);
+  const [error, setError] = useState<AdminApiError | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const submit = async (event: React.FormEvent) => {
@@ -281,7 +277,12 @@ function SignIn() {
         permissions: string[];
       }>('/session', token.trim(), {
         method: 'POST',
-        body: JSON.stringify({ device: { deviceId: 'admin-web', platform: 'web' } }),
+        body: JSON.stringify({
+          device: {
+            deviceId: getOrCreateInstallationId(window.localStorage),
+            platform: 'web',
+          },
+        }),
         schema: z.object({ user: z.any(), permissions: z.array(z.string()) }),
       });
       const next = { token: token.trim(), user: response.user, permissions: response.permissions };
@@ -318,13 +319,14 @@ function SignIn() {
 }
 
 function Queue() {
-  const { session, t } = useAdmin();
+  const { session, setSession, t } = useAdmin();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<AdminListingReviewQueueItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
   const [cursorStack, setCursorStack] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<ApiError | null>(null);
+  const [error, setError] = useState<AdminApiError | null>(null);
 
   const filters = useMemo(
     () => ({
@@ -351,11 +353,17 @@ function Queue() {
       setItems(data.results);
       setNextCursor(data.nextCursor);
     } catch (caught) {
-      setError(toApiError(caught));
+      const apiError = toApiError(caught);
+      if (isAuthExpiryError(apiError)) {
+        setSession(null);
+        navigate('/sign-in', { replace: true });
+        return;
+      }
+      setError(apiError);
     } finally {
       setLoading(false);
     }
-  }, [filters, session]);
+  }, [filters, navigate, session, setSession]);
 
   useEffect(() => {
     void load();
@@ -493,17 +501,18 @@ function Queue() {
 
 function ReviewDetail() {
   const { id = '' } = useParams();
-  const { session, t } = useAdmin();
+  const { session, setSession, t } = useAdmin();
   const navigate = useNavigate();
   const [review, setReview] = useState<AdminListingReviewDetail | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<ApiError | null>(null);
+  const [error, setError] = useState<AdminApiError | null>(null);
   const [decision, setDecision] = useState<AdminListingReviewDecision>('approve');
   const [reasonCode, setReasonCode] = useState<AdminListingReviewReasonCode>('meets_policy');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState('');
   const [conflict, setConflict] = useState(false);
+  const submitGuard = useRef(createSingleFlightGuard());
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -516,11 +525,17 @@ function ReviewDetail() {
       });
       setReview(data.review);
     } catch (caught) {
-      setError(toApiError(caught));
+      const apiError = toApiError(caught);
+      if (isAuthExpiryError(apiError)) {
+        setSession(null);
+        navigate('/sign-in', { replace: true });
+        return;
+      }
+      setError(apiError);
     } finally {
       setLoading(false);
     }
-  }, [id, session]);
+  }, [id, navigate, session, setSession]);
 
   useEffect(() => {
     void load();
@@ -533,7 +548,11 @@ function ReviewDetail() {
   const submitDecision = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!session || !review || saving) return;
-    if (!window.confirm(t.confirmDecision)) return;
+    if (!submitGuard.current.tryStart()) return;
+    if (!window.confirm(t.confirmDecision)) {
+      submitGuard.current.finish();
+      return;
+    }
     setSaving(true);
     setError(null);
     setSuccess('');
@@ -554,11 +573,17 @@ function ReviewDetail() {
       navigate('/');
     } catch (caught) {
       const apiError = toApiError(caught);
-      if (apiError.code === 'VERSION_CONFLICT' || apiError.code === 'STATE_CONFLICT') {
+      if (isAuthExpiryError(apiError)) {
+        setSession(null);
+        navigate('/sign-in', { replace: true });
+        return;
+      }
+      if (isConflictError(apiError)) {
         setConflict(true);
       }
       setError(apiError);
     } finally {
+      submitGuard.current.finish();
       setSaving(false);
     }
   };
@@ -695,7 +720,7 @@ function ReviewDetail() {
                 />
               </label>
               {error ? <p className="error-text">{error.message}</p> : null}
-              <button type="submit" disabled={saving || !session?.permissions.includes('moderation:decide')}>
+              <button type="submit" disabled={saving || !hasModerationDecision(session)}>
                 {saving ? t.loading : t.submitDecision}
               </button>
             </form>
@@ -713,7 +738,7 @@ function AsyncState({
   children,
 }: {
   loading: boolean;
-  error: ApiError | null;
+  error: AdminApiError | null;
   onRetry: () => void;
   children: React.ReactNode;
 }) {
@@ -763,9 +788,9 @@ async function apiFetch<T>(
   return parsed.data as T;
 }
 
-const toApiError = (caught: unknown): ApiError => {
+const toApiError = (caught: unknown): AdminApiError => {
   if (caught && typeof caught === 'object' && 'message' in caught && 'code' in caught) {
-    const error = caught as ApiError;
+    const error = caught as AdminApiError;
     return { code: error.code, message: error.message, details: error.details };
   }
   return { code: 'INTERNAL_ERROR', message: 'Unexpected error' };

@@ -231,6 +231,71 @@ describe('Phase 3E admin listing review API', () => {
     expect(secondPage.body.data.results[0].listingId).toBe(second.listingId);
   });
 
+  it('rejects malformed review queue cursors with validation errors', async () => {
+    const context = await createReviewTestApp();
+    await createManualReviewListing(context, '712');
+    const invalidDateCursor = Buffer.from(
+      JSON.stringify({ submittedAt: 'not-a-date', id: 'abc' }),
+      'utf8',
+    ).toString('base64url');
+
+    const malformed = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?cursor=not-a-cursor')
+      .set('Authorization', moderatorToken);
+    const invalidDate = await request(context.app)
+      .get(`/api/v1/admin/listing-reviews?cursor=${encodeURIComponent(invalidDateCursor)}`)
+      .set('Authorization', moderatorToken);
+
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error.code).toBe('VALIDATION_FAILED');
+    expect(invalidDate.status).toBe(400);
+    expect(invalidDate.body.error.code).toBe('VALIDATION_FAILED');
+  });
+
+  it('uses only the latest automated check run when filtering by reason', async () => {
+    const context = await createReviewTestApp();
+    const review = await createManualReviewListing(context, '713');
+    context.listings.addHistoricalAutomatedCheckForTest({
+      listingId: review.listingId,
+      reasonCodes: ['duplicate_listing_signal'],
+    });
+
+    const oldReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=duplicate_listing_signal')
+      .set('Authorization', moderatorToken);
+    const currentReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=contact_info_in_text')
+      .set('Authorization', moderatorToken);
+
+    expect(oldReason.status).toBe(200);
+    expect(oldReason.body.data.results).toHaveLength(0);
+    expect(currentReason.body.data.results.map((item: { listingId: string }) => item.listingId)).toContain(
+      review.listingId,
+    );
+  });
+
+  it('keeps cursor pagination stable when manual-review submissions share a timestamp', async () => {
+    const context = await createReviewTestApp();
+    const first = await createManualReviewListing(context, '714');
+    const second = await createManualReviewListing(context, '715');
+    const sameSubmittedAt = new Date('2026-09-21T10:00:00.000Z');
+    context.listings.setListingSubmittedAtForTest(first.listingId, sameSubmittedAt);
+    context.listings.setListingSubmittedAtForTest(second.listingId, sameSubmittedAt);
+
+    const firstPage = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?limit=1&order=oldest')
+      .set('Authorization', moderatorToken);
+    const secondPage = await request(context.app)
+      .get(
+        `/api/v1/admin/listing-reviews?limit=1&order=oldest&cursor=${encodeURIComponent(firstPage.body.data.nextCursor)}`,
+      )
+      .set('Authorization', moderatorToken);
+
+    expect(firstPage.status).toBe(200);
+    expect(secondPage.status).toBe(200);
+    expect(secondPage.body.data.results[0].listingId).not.toBe(firstPage.body.data.results[0].listingId);
+  });
+
   it('returns review detail without raw evidence, hashes, or provider identifiers', async () => {
     const context = await createReviewTestApp();
     const review = await createManualReviewListing(context, '704');
@@ -248,7 +313,9 @@ describe('Phase 3E admin listing review API', () => {
     });
     expect(detail.body.data.review.media).toHaveLength(5);
     expect(detail.body.data.review.risk.reasonCodes).toContain('contact_info_in_text');
-    expect(serialized).not.toMatch(/fingerprint|evidence|ipHash|deviceHash|providerAssetId|publicId/i);
+    expect(serialized).not.toMatch(
+      /fingerprint|evidence|ipHash|deviceHash|providerAssetId|publicId|ownerId|actorId|phoneMasked/i,
+    );
   });
 
   it('approves, requests changes, and rejects eligible manual-review listings', async () => {

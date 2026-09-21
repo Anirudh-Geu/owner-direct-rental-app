@@ -893,7 +893,6 @@ export const AdminPublisherDeclarationSummarySchema = z
   .object({
     publisherRole: PublisherRoleSchema,
     phoneVerified: z.boolean(),
-    phoneMasked: z.string().optional(),
     declarationTextVersion: z.string(),
     termsVersion: z.string(),
     declaredAge18: z.boolean(),
@@ -929,7 +928,6 @@ export type AdminGuidedPhotoSummary = z.infer<typeof AdminGuidedPhotoSummarySche
 export const AdminReviewDecisionRecordSchema = z
   .object({
     id: z.string(),
-    actorId: z.string(),
     decision: AdminListingReviewDecisionSchema,
     fromStatus: ListingStateSchema,
     toStatus: ListingStateSchema,
@@ -960,7 +958,6 @@ export const AdminListingReviewQueueItemSchema = z
     publisher: AdminPublisherDeclarationSummarySchema.pick({
       publisherRole: true,
       phoneVerified: true,
-      phoneMasked: true,
     }),
     risk: AdminReviewRiskSummarySchema.optional(),
     media: z
@@ -976,11 +973,32 @@ export type AdminListingReviewQueueItem = z.infer<
   typeof AdminListingReviewQueueItemSchema
 >;
 
+export const AdminReviewListingDtoSchema = OwnerListingDtoSchema.omit({
+  ownerId: true,
+}).extend({
+  submittedAt: z.string().datetime().optional(),
+});
+export type AdminReviewListingDto = z.infer<typeof AdminReviewListingDtoSchema>;
+
+export const AdminReviewDecisionListingDtoSchema = z
+  .object({
+    id: z.string(),
+    category: ListingCategorySchema,
+    publisherRole: PublisherRoleSchema,
+    status: ListingStateSchema,
+    version: z.number().int().min(1),
+    submittedAt: z.string().datetime().optional(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type AdminReviewDecisionListingDto = z.infer<
+  typeof AdminReviewDecisionListingDtoSchema
+>;
+
 export const AdminListingReviewDetailSchema = z
   .object({
-    listing: OwnerListingDtoSchema.extend({
+    listing: AdminReviewListingDtoSchema.extend({
       status: z.literal('manual_review'),
-      submittedAt: z.string().datetime().optional(),
     }),
     publisher: AdminPublisherDeclarationSummarySchema,
     risk: AdminReviewRiskSummarySchema.optional(),
@@ -1031,7 +1049,7 @@ export type AdminListingReviewDecisionRequest = z.infer<
 export const AdminListingReviewDecisionResponseSchema = z
   .object({
     decision: AdminReviewDecisionRecordSchema,
-    listing: OwnerListingDtoSchema,
+    listing: AdminReviewDecisionListingDtoSchema,
   })
   .strict();
 export type AdminListingReviewDecisionResponse = z.infer<

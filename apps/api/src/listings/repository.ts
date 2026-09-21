@@ -119,6 +119,13 @@ export type ListingReviewDecisionPersistResult =
   | { ok: true; stored: ListingReviewDecisionStoredResult }
   | { ok: false; reason: 'idempotency_conflict' | 'in_progress' };
 
+export class InvalidReviewCursorError extends Error {
+  constructor() {
+    super('Review queue cursor is invalid');
+    this.name = 'InvalidReviewCursorError';
+  }
+}
+
 export type ListingPatchData = Omit<ListingDraftUpdateRequest, 'version' | 'targetStatus'>;
 
 export type ListingDraftUpdateFailureReason =
