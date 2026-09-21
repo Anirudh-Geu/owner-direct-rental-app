@@ -837,6 +837,207 @@ export const AdminMediaDtoSchema = OwnerMediaDtoSchema.extend({
 });
 export type AdminMediaDto = z.infer<typeof AdminMediaDtoSchema>;
 
+export const AdminListingReviewStatusSchema = z.enum(['pending']);
+export type AdminListingReviewStatus = z.infer<typeof AdminListingReviewStatusSchema>;
+
+export const AdminListingReviewOrderSchema = z.enum(['oldest', 'newest']);
+export type AdminListingReviewOrder = z.infer<typeof AdminListingReviewOrderSchema>;
+
+export const AdminListingReviewDecisionSchema = z.enum([
+  'approve',
+  'request_changes',
+  'reject',
+]);
+export type AdminListingReviewDecision = z.infer<typeof AdminListingReviewDecisionSchema>;
+
+export const AdminListingReviewReasonCodeSchema = z.enum([
+  'meets_policy',
+  'missing_or_unclear_information',
+  'photo_quality_issue',
+  'contact_info_in_text',
+  'brokerage_language_detected',
+  'prohibited_text_detected',
+  'duplicate_listing_signal',
+  'inconsistent_category_details',
+  'unsafe_or_fraud_risk',
+  'other_policy_issue',
+]);
+export type AdminListingReviewReasonCode = z.infer<
+  typeof AdminListingReviewReasonCodeSchema
+>;
+
+export const AdminListingReviewFiltersSchema = z
+  .object({
+    status: AdminListingReviewStatusSchema.default('pending'),
+    category: ListingCategorySchema.optional(),
+    reasonCode: AutomatedListingCheckReasonCodeSchema.optional(),
+    order: AdminListingReviewOrderSchema.default('oldest'),
+    cursor: z.string().trim().min(1).max(600).optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+export type AdminListingReviewFilters = z.infer<typeof AdminListingReviewFiltersSchema>;
+
+export const AdminReviewRiskSummarySchema = z
+  .object({
+    checkRunId: z.string(),
+    result: AutomatedListingCheckDecisionSchema,
+    reasonCodes: z.array(AutomatedListingCheckReasonCodeSchema),
+    messages: z.array(z.string().min(1).max(300)),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type AdminReviewRiskSummary = z.infer<typeof AdminReviewRiskSummarySchema>;
+
+export const AdminPublisherDeclarationSummarySchema = z
+  .object({
+    publisherRole: PublisherRoleSchema,
+    phoneVerified: z.boolean(),
+    phoneMasked: z.string().optional(),
+    declarationTextVersion: z.string(),
+    termsVersion: z.string(),
+    declaredAge18: z.boolean(),
+    declaredNoBrokerage: z.boolean(),
+    acceptedAt: z.string().datetime(),
+  })
+  .strict();
+export type AdminPublisherDeclarationSummary = z.infer<
+  typeof AdminPublisherDeclarationSummarySchema
+>;
+
+export const AdminGuidedPhotoSummarySchema = z
+  .object({
+    id: z.string(),
+    guidedLabel: GuidedPhotoLabelSchema.optional(),
+    sortOrder: z.number().int().min(0),
+    status: MediaAssetStatusSchema,
+    mimeType: ListingPhotoMimeTypeSchema,
+    bytes: mediaByteSize,
+    width: positiveDimension,
+    height: positiveDimension,
+    urls: z
+      .object({
+        thumbnail: z.string().url(),
+        display: z.string().url(),
+      })
+      .strict(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type AdminGuidedPhotoSummary = z.infer<typeof AdminGuidedPhotoSummarySchema>;
+
+export const AdminReviewDecisionRecordSchema = z
+  .object({
+    id: z.string(),
+    actorId: z.string(),
+    decision: AdminListingReviewDecisionSchema,
+    fromStatus: ListingStateSchema,
+    toStatus: ListingStateSchema,
+    reasonCode: AdminListingReviewReasonCodeSchema,
+    note: z.string().max(1000).optional(),
+    createdAt: z.string().datetime(),
+    correlationId: CorrelationIdSchema.optional(),
+  })
+  .strict();
+export type AdminReviewDecisionRecord = z.infer<typeof AdminReviewDecisionRecordSchema>;
+
+export const AdminListingReviewQueueItemSchema = z
+  .object({
+    listingId: z.string(),
+    category: ListingCategorySchema,
+    title: z.string().optional(),
+    status: z.literal('manual_review'),
+    version: z.number().int().min(1),
+    submittedAt: z.string().datetime().optional(),
+    updatedAt: z.string().datetime(),
+    location: z
+      .object({
+        city: z.string().optional(),
+        locality: z.string().optional(),
+        publicLocationLabel: z.string().optional(),
+      })
+      .strict(),
+    publisher: AdminPublisherDeclarationSummarySchema.pick({
+      publisherRole: true,
+      phoneVerified: true,
+      phoneMasked: true,
+    }),
+    risk: AdminReviewRiskSummarySchema.optional(),
+    media: z
+      .object({
+        totalReady: z.number().int().min(0),
+        guidedLabels: z.array(GuidedPhotoLabelSchema),
+        coverUrl: z.string().url().optional(),
+      })
+      .strict(),
+  })
+  .strict();
+export type AdminListingReviewQueueItem = z.infer<
+  typeof AdminListingReviewQueueItemSchema
+>;
+
+export const AdminListingReviewDetailSchema = z
+  .object({
+    listing: OwnerListingDtoSchema.extend({
+      status: z.literal('manual_review'),
+      submittedAt: z.string().datetime().optional(),
+    }),
+    publisher: AdminPublisherDeclarationSummarySchema,
+    risk: AdminReviewRiskSummarySchema.optional(),
+    media: z.array(AdminGuidedPhotoSummarySchema),
+    decisions: z.array(AdminReviewDecisionRecordSchema),
+  })
+  .strict();
+export type AdminListingReviewDetail = z.infer<typeof AdminListingReviewDetailSchema>;
+
+export const AdminListingReviewQueueResponseSchema = z
+  .object({
+    results: z.array(AdminListingReviewQueueItemSchema),
+    nextCursor: z.string().optional(),
+  })
+  .strict();
+export type AdminListingReviewQueueResponse = z.infer<
+  typeof AdminListingReviewQueueResponseSchema
+>;
+
+export const AdminListingReviewDecisionRequestSchema = z
+  .object({
+    decision: AdminListingReviewDecisionSchema,
+    reasonCode: AdminListingReviewReasonCodeSchema,
+    note: z.string().trim().max(1000).optional(),
+    expectedVersion: z.number().int().min(1),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.decision === 'approve' && value.reasonCode !== 'meets_policy') {
+      context.addIssue({
+        code: 'custom',
+        path: ['reasonCode'],
+        message: 'Approval decisions require meets_policy',
+      });
+    }
+    if (value.decision !== 'approve' && value.reasonCode === 'meets_policy') {
+      context.addIssue({
+        code: 'custom',
+        path: ['reasonCode'],
+        message: 'meets_policy is only valid for approvals',
+      });
+    }
+  });
+export type AdminListingReviewDecisionRequest = z.infer<
+  typeof AdminListingReviewDecisionRequestSchema
+>;
+
+export const AdminListingReviewDecisionResponseSchema = z
+  .object({
+    decision: AdminReviewDecisionRecordSchema,
+    listing: OwnerListingDtoSchema,
+  })
+  .strict();
+export type AdminListingReviewDecisionResponse = z.infer<
+  typeof AdminListingReviewDecisionResponseSchema
+>;
+
 export const ListingMediaListResponseSchema = z
   .object({
     results: z.array(OwnerMediaDtoSchema),

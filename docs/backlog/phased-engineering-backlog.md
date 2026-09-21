@@ -94,7 +94,9 @@ Exit criteria:
 - No first-release route, screen, storage purpose, or admin queue accepts mandatory ownership, identity, property-control, Aadhaar, lease, registry, bill, tax, or authorization documents.
 - Material edit and harmless availability update rules are tested.
 
-Phase 3D status note: the mobile owner/PG-manager listing wizard now creates and resumes private drafts, autosaves with optimistic versions, uploads guided photos through the signed media pipeline, shows required-field/photo progress, captures declaration/terms acceptance, and submits through the Phase 3C endpoint. Remaining Phase 3 work still includes the admin review queue and decisions, owner operations, material edit review rules, and public discovery integration.
+Phase 3D status note: the mobile owner/PG-manager listing wizard now creates and resumes private drafts, autosaves with optimistic versions, uploads guided photos through the signed media pipeline, shows required-field/photo progress, captures declaration/terms acceptance, and submits through the Phase 3C endpoint.
+
+Phase 3E status note: the admin review queue and decision workflow now lets authorized moderators/administrators review listings in `manual_review` and apply auditable, idempotent, optimistic-version checked `approve`, `request_changes`, and `reject` decisions. Remaining Phase 3+/later work still includes owner operations, material edit review rules, public discovery/search integration, reports/appeals, broader trust-and-fraud operations, and production deployment/provider configuration.
 
 ## Phase 4 Discovery, Search, Map, Favorites, Saved Searches
 

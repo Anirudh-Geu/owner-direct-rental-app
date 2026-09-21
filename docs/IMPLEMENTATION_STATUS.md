@@ -28,7 +28,7 @@ Phase 2 validation ran successfully on 2026-09-11: frozen install, lint, typeche
 
 ## Known limitations
 
-- Admin authentication UX/API session integration and operational moderation remain limited to the protected shell; full staff MFA workflows are still a later operational hardening item before beta.
+- Admin listing review is implemented for Phase 3E, but full staff MFA enrollment/re-authentication workflows and broader trust-and-safety operations remain later operational hardening items before beta.
 - Public onboarding, wait-list, support, grievance, and deletion submission APIs/forms are not implemented; pages explain their current availability without simulating submission.
 - Legal text is deliberately brief and provisional pending professional review.
 - Redis is available locally for future scale/queues but is not connected by Phase 1 runtime code.
@@ -122,6 +122,24 @@ Phase 3D adds the production-quality mobile owner/PG-manager listing creation wi
 Dependency/configuration changes: `apps/mobile` now depends on `expo-image-picker` for Expo-compatible photo selection. No new `EXPO_PUBLIC_*` secrets or provider credentials were added; existing `EXPO_PUBLIC_API_BASE_URL`, Firebase config, Cloudinary server config, declaration version/text, and listing fingerprint pepper requirements still apply.
 
 Explicitly not implemented in Phase 3D: admin moderation queue/review decisions, public listing/search/map/detail/media endpoints, Google Maps/geocoding in the wizard, owner dashboard operations such as pause/renew/mark-rented/republish, material-edit review rules, payments, chat, visits, analytics, notifications, document verification/property-proof uploads, AI/OCR/computer-vision moderation, and live-provider secret configuration.
+
+## Phase 3E implementation status
+
+Phase 3E adds the private admin listing review queue and moderation decision workflow for listings routed to `manual_review` by Phase 3C deterministic automated checks. It does not add public discovery/search, owner operations, material-edit review rules, reports/appeals, broader trust-and-fraud tooling, or production provider deployment.
+
+- [x] Shared contracts define review queue items, review detail DTOs, automated-check risk summaries, publisher declaration summaries, guided-photo summaries, standardized decision and reason-code schemas, cursor filters, and decision responses.
+- [x] Protected admin endpoints exist under `/api/v1/admin/listing-reviews` for queue, detail, and decision submission. They use the existing response envelope, correlation IDs, centralized validation/errors, rate limits, authentication, and RBAC.
+- [x] Moderator and administrator roles have `moderation:read` and `moderation:decide`. Seekers, owners, PG managers, unauthenticated callers, and wrong-role callers are rejected server-side.
+- [x] The active queue returns only listings currently in `manual_review` and supports cursor pagination plus status, category, automated reason-code, and oldest/newest filters.
+- [x] Review detail exposes listing fields, publisher role/phone-verification/declaration summary, guided-photo metadata and display URLs, safe automated-check reason codes/messages, listing state/version, and prior decision history. It excludes raw fingerprints, automated-check evidence blobs, IP/device hashes, provider credentials/asset identifiers, tokens, and secrets.
+- [x] Decision submission supports `approve`, `request_changes`, and `reject` only. Valid decisions transition `manual_review -> live`, `manual_review -> changes_required`, or `manual_review -> rejected` respectively. Approval requires `meets_policy`; non-approval decisions require a non-approval reason code and may include a bounded moderator note.
+- [x] Decisions require `Idempotency-Key`, optimistic expected listing version, and valid `manual_review` source state. Same-key identical retries replay the stored result, conflicting key reuse returns `IDEMPOTENCY_CONFLICT`, stale versions return `VERSION_CONFLICT`, and invalid source states return `STATE_CONFLICT`.
+- [x] Mongo decision persistence is transactional: listing state/version, immutable `reviewDecisions`, listing audit event, and decision idempotency result are committed together, with retry handling for retryable Mongo errors and rollback coverage for injected finalization faults.
+- [x] Mongoose indexes were extended for active review queue pagination/filtering, review decision lookup, and decision idempotency. No parallel storage system or document/property-proof upload flow was introduced.
+- [x] Admin web now provides a functional staff token sign-in flow, paginated review queue, filters, loading/empty/error/retry states, detail screen with photos/risk/declaration context, accessible decision controls, confirmation before commit, double-submit prevention, conflict handling, and success navigation.
+- [x] Tests cover moderator/admin access, wrong-role rejection, active queue filtering and pagination, DTO privacy, review detail, valid approval/request-changes/rejection transitions, invalid reason, stale version, invalid source state, concurrent decisions, idempotent replay, conflicting idempotency reuse, audit creation, Mongo atomic persistence, and transaction rollback.
+
+Explicitly not implemented in Phase 3E: owner listing operations such as pause/renew/mark-rented/republish, material-edit review rules, public discovery/search/detail/map/media integration, reports/appeals, broad trust-and-fraud operations, staff MFA enrollment/re-authentication UX, live production deployment/provider configuration, property-proof or identity-document upload, Aadhaar, registry, lease, bill, tax, or authorization-document workflows.
 
 ## Required future credentials and configuration
 
