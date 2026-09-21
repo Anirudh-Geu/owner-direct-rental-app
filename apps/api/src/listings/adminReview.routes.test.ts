@@ -1,4 +1,5 @@
 import { parseEnvironment } from '@rental/config';
+import { createHash } from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
@@ -29,7 +30,7 @@ const createReviewTestApp = async () => {
   const media = new InMemoryMediaRepository();
   const listings = new InMemoryListingRepository(media);
   const now = new Date('2026-09-21T08:00:00.000Z');
-  await authRepository.createUser({
+  const moderator = await authRepository.createUser({
     providerUid: 'moderator-1',
     phoneMasked: '+91******1111',
     phoneVerifiedAt: now,
@@ -41,7 +42,7 @@ const createReviewTestApp = async () => {
     preferences: { marketingConsent: false, analyticsOptIn: false },
     consentVersions: {},
   });
-  await authRepository.createUser({
+  const admin = await authRepository.createUser({
     providerUid: 'admin-1',
     phoneMasked: '+91******2222',
     phoneVerifiedAt: now,
@@ -63,6 +64,8 @@ const createReviewTestApp = async () => {
     ),
     listings,
     media,
+    moderatorId: moderator.id,
+    adminId: admin.id,
   };
 };
 
@@ -169,6 +172,33 @@ const submitBody = (version: number) => ({
   declarationTextVersion: env.LISTING_DECLARATION_VERSION,
   termsAccepted: true,
 });
+
+const reviewDecisionFingerprint = (input: {
+  actorId: string;
+  listingId: string;
+  body: unknown;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'POST',
+        path: `/admin/listing-reviews/${input.listingId}/decisions`,
+        actorId: input.actorId,
+        body: input.body,
+      }),
+    )
+    .digest('hex');
+
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
 
 const createManualReviewListing = async (
   context: Awaited<ReturnType<typeof createReviewTestApp>>,
@@ -432,5 +462,33 @@ describe('Phase 3E admin listing review API', () => {
     expect(first.status).toBe(200);
     expect(replay.body.data).toEqual(first.body.data);
     expect([moderatorDecision.status, adminDecision.status].sort()).toEqual([200, 409]);
+  });
+
+  it('returns retryable in-progress for an identical same-key decision that has not stored a result yet', async () => {
+    const context = await createReviewTestApp();
+    const review = await createManualReviewListing(context, '716');
+    const body = { decision: 'approve', reasonCode: 'meets_policy', expectedVersion: review.version };
+    context.listings.addInProgressReviewDecisionForTest({
+      actorId: context.moderatorId,
+      listingId: review.listingId,
+      idempotencyKey: 'review-in-progress-716',
+      requestFingerprint: reviewDecisionFingerprint({
+        actorId: context.moderatorId,
+        listingId: review.listingId,
+        body,
+      }),
+    });
+
+    const response = await request(context.app)
+      .post(`/api/v1/admin/listing-reviews/${review.listingId}/decisions`)
+      .set('Authorization', moderatorToken)
+      .set('Idempotency-Key', 'review-in-progress-716')
+      .send(body);
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('REQUEST_IN_PROGRESS');
+    expect(context.listings.listAuditEventsForTest(review.listingId)).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ action: 'moderation_decision_applied' })]),
+    );
   });
 });

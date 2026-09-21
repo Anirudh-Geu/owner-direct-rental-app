@@ -1,6 +1,7 @@
 import { parseEnvironment } from '@rental/config';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import request from 'supertest';
@@ -46,7 +47,7 @@ const createMongoReviewTestApp = async (
 ) => {
   const authRepository = new InMemoryAuthRepository();
   const now = new Date('2026-09-21T08:00:00.000Z');
-  await authRepository.createUser({
+  const moderator = await authRepository.createUser({
     providerUid: 'mongo-moderator',
     roles: ['moderator'],
     activeRole: 'seeker',
@@ -57,7 +58,7 @@ const createMongoReviewTestApp = async (
     preferences: { marketingConsent: false, analyticsOptIn: false },
     consentVersions: {},
   });
-  await authRepository.createUser({
+  const admin = await authRepository.createUser({
     providerUid: 'mongo-admin',
     roles: ['administrator'],
     activeRole: 'seeker',
@@ -82,6 +83,8 @@ const createMongoReviewTestApp = async (
       provider,
     ),
     media: mediaRepository,
+    moderatorId: moderator.id,
+    adminId: admin.id,
   };
 };
 
@@ -200,6 +203,33 @@ const createManualReviewListing = async (
   };
 };
 
+const reviewDecisionFingerprint = (input: {
+  actorId: string;
+  listingId: string;
+  body: unknown;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'POST',
+        path: `/admin/listing-reviews/${input.listingId}/decisions`,
+        actorId: input.actorId,
+        body: input.body,
+      }),
+    )
+    .digest('hex');
+
+const stableJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableJson(item)}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
 beforeAll(async () => {
   const binaryCacheDir = join(process.cwd(), '.tmp', 'mongodb-binaries');
   await mkdir(binaryCacheDir, { recursive: true });
@@ -269,6 +299,48 @@ describe('Phase 3E Mongo-backed review decisions', () => {
     expect(currentReason.body.data.results.map((item: { listingId: string }) => item.listingId)).toContain(
       review.listingId,
     );
+  });
+
+  it('keeps latest-check reason filtering paginated without historical check matches', async () => {
+    const context = await createMongoReviewTestApp();
+    const first = await createManualReviewListing(context, '807');
+    const oldOnly = await createManualReviewListing(context, '808');
+    const second = await createManualReviewListing(context, '809');
+    await getListingModels().AutomatedCheck.create({
+      runId: `old-only-${oldOnly.listingId}`,
+      propertyId: oldOnly.listingId,
+      triggeredBy: 'test-owner',
+      trigger: 'submit',
+      result: 'manual_review',
+      reasonCodes: ['duplicate_listing_signal'],
+      messages: ['Historical duplicate signal'],
+      createdAt: new Date('2026-09-21T07:00:00.000Z'),
+    });
+
+    const firstPage = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=contact_info_in_text&limit=1&order=oldest')
+      .set('Authorization', moderatorToken);
+    const secondPage = await request(context.app)
+      .get(
+        `/api/v1/admin/listing-reviews?reasonCode=contact_info_in_text&limit=1&order=oldest&cursor=${encodeURIComponent(firstPage.body.data.nextCursor)}`,
+      )
+      .set('Authorization', moderatorToken);
+    const historicalReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=duplicate_listing_signal&limit=1&order=oldest')
+      .set('Authorization', moderatorToken);
+
+    expect(firstPage.status).toBe(200);
+    expect(firstPage.body.data.results).toHaveLength(1);
+    expect(firstPage.body.data.results[0].listingId).toBe(first.listingId);
+    expect(secondPage.status).toBe(200);
+    expect(secondPage.body.data.results).toHaveLength(1);
+    expect(secondPage.body.data.results[0].listingId).toBe(oldOnly.listingId);
+    expect(secondPage.body.data.results[0].listingId).not.toBe(first.listingId);
+    expect([first.listingId, oldOnly.listingId, second.listingId]).toContain(
+      secondPage.body.data.results[0].listingId,
+    );
+    expect(historicalReason.status).toBe(200);
+    expect(historicalReason.body.data.results).toHaveLength(0);
   });
 
   it('rejects structurally invalid Mongo queue cursors', async () => {
@@ -361,6 +433,49 @@ describe('Phase 3E Mongo-backed review decisions', () => {
     expect(decisions).toBe(1);
     expect(idempotency).toBe(1);
     expect(audit).toBe(1);
+  });
+
+  it('returns retryable in-progress for identical same-key decisions with no stored result yet', async () => {
+    const context = await createMongoReviewTestApp();
+    const review = await createManualReviewListing(context, '810');
+    const body = { decision: 'approve', reasonCode: 'meets_policy', expectedVersion: review.version };
+    const models = getListingModels();
+    await models.ListingReviewDecisionIdempotency.create({
+      key: 'mongo-review-in-progress-810',
+      actorId: context.moderatorId,
+      listingId: review.listingId,
+      requestFingerprint: reviewDecisionFingerprint({
+        actorId: context.moderatorId,
+        listingId: review.listingId,
+        body,
+      }),
+      status: 'in_progress',
+    });
+
+    const response = await request(context.app)
+      .post(`/api/v1/admin/listing-reviews/${review.listingId}/decisions`)
+      .set('Authorization', moderatorToken)
+      .set('Idempotency-Key', 'mongo-review-in-progress-810')
+      .send(body);
+    const [listing, decisions, audit, idempotency] = await Promise.all([
+      models.Property.findById(review.listingId).lean<{ status: string; version: number } | null>(),
+      models.ReviewDecision.countDocuments({ targetId: review.listingId }),
+      models.ListingAuditEvent.countDocuments({
+        propertyId: review.listingId,
+        action: 'moderation_decision_applied',
+      }),
+      models.ListingReviewDecisionIdempotency.countDocuments({
+        key: 'mongo-review-in-progress-810',
+        status: 'in_progress',
+      }),
+    ]);
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe('REQUEST_IN_PROGRESS');
+    expect(listing).toMatchObject({ status: 'manual_review', version: 2 });
+    expect(decisions).toBe(0);
+    expect(audit).toBe(0);
+    expect(idempotency).toBe(1);
   });
 
   it('allows only one concurrent decision and rolls back failed finalization', async () => {

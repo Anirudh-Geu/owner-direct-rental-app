@@ -60,6 +60,14 @@ describe('admin session and device identity helpers', () => {
     expect(loadAdminSession(sessionScoped)).toBeNull();
   });
 
+  it('removes malformed privileged session payloads before returning null', () => {
+    const sessionScoped = memoryStorage();
+    sessionScoped.setItem(adminSessionStorageKey, '{not-json');
+
+    expect(loadAdminSession(sessionScoped)).toBeNull();
+    expect(sessionScoped.getItem(adminSessionStorageKey)).toBeNull();
+  });
+
   it('persists and reuses only a non-secret per-browser installation UUID', () => {
     const persistent = memoryStorage();
     const generated = '11111111-2222-4333-8444-555555555555';

@@ -30,6 +30,7 @@ export const loadAdminSession = (storage: StorageLike): AdminSession | null => {
       return parsed;
     }
   } catch {
+    storage.removeItem(adminSessionStorageKey);
     return null;
   }
   storage.removeItem(adminSessionStorageKey);

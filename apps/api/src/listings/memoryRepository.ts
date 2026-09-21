@@ -555,6 +555,20 @@ export class InMemoryListingRepository implements ListingRepository {
     return id;
   }
 
+  addInProgressReviewDecisionForTest(input: {
+    actorId: string;
+    listingId: string;
+    idempotencyKey: string;
+    requestFingerprint: string;
+  }) {
+    this.reviewIdempotency.set(input.idempotencyKey, {
+      actorId: input.actorId,
+      listingId: input.listingId,
+      requestFingerprint: input.requestFingerprint,
+      status: 'in_progress',
+    });
+  }
+
   listAuditEventsForTest(listingId: string) {
     return this.audits.filter((event) => event.propertyId === listingId);
   }

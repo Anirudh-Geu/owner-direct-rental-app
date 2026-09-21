@@ -916,13 +916,6 @@ export class MongooseListingRepository implements ListingRepository {
   }
 
   async listReviewQueue(input: AdminListingReviewFilters) {
-    const latestCheckIdsForReason = input.reasonCode
-      ? (
-          await this.models.AutomatedCheck.find({ reasonCodes: input.reasonCode })
-            .select({ _id: 1 })
-            .lean<Pick<AutomatedCheckDocument, '_id'>[]>()
-        ).map((record) => record._id.toString())
-      : undefined;
     const direction = input.order === 'oldest' ? 1 : -1;
     const cursor = input.cursor ? decodeReviewCursor(input.cursor) : undefined;
     const submittedAtCursor = cursor ? new Date(cursor.submittedAt) : undefined;
@@ -932,7 +925,6 @@ export class MongooseListingRepository implements ListingRepository {
     const filter: Record<string, unknown> = {
       status: 'manual_review',
       ...(input.category ? { category: input.category } : {}),
-      ...(latestCheckIdsForReason ? { latestAutomatedCheckRunId: { $in: latestCheckIdsForReason } } : {}),
       ...(cursor && submittedAtCursor
         ? {
             $or:
@@ -948,10 +940,39 @@ export class MongooseListingRepository implements ListingRepository {
           }
         : {}),
     };
-    const records = await this.models.Property.find(filter)
-      .sort({ submittedAt: direction, _id: direction })
-      .limit(input.limit + 1)
-      .lean<PropertyDocument[]>();
+    const records = input.reasonCode
+      ? await this.models.Property.aggregate<PropertyDocument>([
+          { $match: filter },
+          { $sort: { submittedAt: direction, _id: direction } },
+          {
+            $addFields: {
+              latestAutomatedCheckObjectId: {
+                $convert: {
+                  input: '$latestAutomatedCheckRunId',
+                  to: 'objectId',
+                  onError: null,
+                  onNull: null,
+                },
+              },
+            },
+          },
+          {
+            $lookup: {
+              from: 'automatedCheckRuns',
+              localField: 'latestAutomatedCheckObjectId',
+              foreignField: '_id',
+              as: 'latestReasonCheck',
+              pipeline: [{ $match: { reasonCodes: input.reasonCode } }],
+            },
+          },
+          { $match: { latestReasonCheck: { $ne: [] } } },
+          { $project: { latestAutomatedCheckObjectId: 0, latestReasonCheck: 0 } },
+          { $limit: input.limit + 1 },
+        ])
+      : await this.models.Property.find(filter)
+          .sort({ submittedAt: direction, _id: direction })
+          .limit(input.limit + 1)
+          .lean<PropertyDocument[]>();
     const limited = records.slice(0, input.limit);
     const hasMore = records.length > input.limit;
     const cursorRecord = limited.at(-1);

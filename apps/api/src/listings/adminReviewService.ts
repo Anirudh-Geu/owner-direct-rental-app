@@ -82,8 +82,12 @@ export class AdminListingReviewService {
       if (result.ok || result.reason !== 'in_progress') break;
       await sleep(decisionReplayBackoffMs[attempt] ?? decisionReplayBackoffMs.at(-1)!);
     }
-    if (!result) {
-      throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Moderation decision could not be completed');
+    if (!result || (!result.ok && result.reason === 'in_progress')) {
+      throw new AppError(
+        409,
+        'REQUEST_IN_PROGRESS',
+        'An identical moderation decision request is still in progress; retry with the same Idempotency-Key',
+      );
     }
     if (!result.ok) {
       throw new AppError(

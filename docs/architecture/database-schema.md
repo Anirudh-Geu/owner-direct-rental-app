@@ -288,7 +288,7 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 
 Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`, `{ reasonCodes: 1, _id: 1 }`
 
-Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E review queue reason filtering first bounds candidate check IDs by `{ reasonCodes: 1, _id: 1 }` and then matches listings only when `properties.latestAutomatedCheckRunId` references one of those checks; historical runs do not qualify a listing for a current reason filter.
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E review queue reason filtering is applied inside MongoDB: it scans the indexed active review queue in cursor order, converts each candidate listing's `latestAutomatedCheckRunId` to an ObjectId, and performs a bounded `$lookup` to that single latest check with the requested `reasonCodes` value. Historical runs do not qualify a listing for a current reason filter, and the API does not load a global automated-check ID set into Node memory.
 
 ### 3.7.1 `listingSubmissionIdempotencyKeys`
 
@@ -597,7 +597,7 @@ Durable idempotency records for `POST /api/v1/admin/listing-reviews/:id/decision
 
 Indexes: unique `{ key: 1 }`, `{ actorId: 1, listingId: 1, updatedAt: -1 }`
 
-The request fingerprint covers actor, listing, endpoint, method, and the decision request body. Same-key identical retries replay stored success or stored error outcomes. Temporary `in_progress` duplicate-key races are retried by the service until the stored result is visible, so simultaneous identical requests converge without duplicate transitions, decisions, or audit events. Reusing a key for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. The listing update, `reviewDecisions` insert, `listingAuditEvents` insert, and stored idempotency result are committed in one MongoDB transaction.
+The request fingerprint covers actor, listing, endpoint, method, and the decision request body. Same-key identical retries replay stored success or stored error outcomes. Temporary `in_progress` duplicate-key races are retried by the service for a bounded convergence window. If the identical request is still in progress after that wait, the API returns retryable `REQUEST_IN_PROGRESS`; it is not a key conflict. Reusing a key for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. The listing update, `reviewDecisions` insert, `listingAuditEvents` insert, and stored idempotency result are committed in one MongoDB transaction.
 
 ### 3.20 `appeals`
 
