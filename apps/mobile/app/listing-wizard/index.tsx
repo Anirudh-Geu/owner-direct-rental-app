@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useNavigation } from 'expo-router';
 import {
@@ -40,6 +40,7 @@ import { clearDraftReference, loadDraftReference, saveDraftReference } from '../
 import {
   DraftCreateIdempotencyController,
   ListingAutosaveController,
+  NavigationAuthorizationController,
   SubmissionController,
   amenitiesCatalog,
   canSubmitWithSaveState,
@@ -92,11 +93,21 @@ export default function ListingWizardScreen() {
   const autosave = useRef<ListingAutosaveController | null>(null);
   const saveStateRef = useRef<SaveState>('idle');
   const stepRef = useRef<WizardStep>('type');
-  const allowNavigationRef = useRef(false);
+  const navigationAuthorization = useRef(new NavigationAuthorizationController()).current;
   const submitController = useRef(new SubmissionController<ListingSubmissionResult>()).current;
   const createDraftKeys = useRef(
     new DraftCreateIdempotencyController(() => stableKey('create-draft')),
   ).current;
+
+  const runConfirmedNavigation = useCallback((navigate: () => void) => {
+    navigationAuthorization.authorizeNextAttempt();
+    try {
+      navigate();
+    } catch (caught) {
+      navigationAuthorization.reset();
+      throw caught;
+    }
+  }, [navigationAuthorization]);
 
   useEffect(() => {
     saveStateRef.current = saveState;
@@ -119,22 +130,23 @@ export default function ListingWizardScreen() {
     };
     const hardwareSubscription = BackHandler.addEventListener('hardwareBackPress', () => {
       if (!shouldConfirmNavigation(saveStateRef.current)) return false;
-      confirmLeave(() => router.replace('/'));
+      confirmLeave(() => runConfirmedNavigation(() => router.replace('/')));
       return true;
     });
     const unsubscribe = navigation.addListener('beforeRemove', (event) => {
-      if (allowNavigationRef.current || !shouldConfirmNavigation(saveStateRef.current)) return;
+      if (navigationAuthorization.consumeAuthorizedAttempt()) return;
+      if (!shouldConfirmNavigation(saveStateRef.current)) return;
       event.preventDefault();
       confirmLeave(() => {
-        allowNavigationRef.current = true;
-        navigation.dispatch(event.data.action);
+        runConfirmedNavigation(() => navigation.dispatch(event.data.action));
       });
     });
     return () => {
+      navigationAuthorization.reset();
       hardwareSubscription.remove();
       unsubscribe();
     };
-  }, [navigation]);
+  }, [navigation, navigationAuthorization, runConfirmedNavigation]);
 
   useEffect(() => {
     let mounted = true;
@@ -462,7 +474,7 @@ export default function ListingWizardScreen() {
   };
 
   const abandon = () => {
-    confirmLeave(() => router.replace('/'));
+    confirmLeave(() => runConfirmedNavigation(() => router.replace('/')));
   };
 
   const retrySave = async () => {

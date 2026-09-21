@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DraftCreateIdempotencyController,
   ListingAutosaveController,
+  NavigationAuthorizationController,
   SubmissionController,
   canSubmitWithSaveState,
   createInitialDraft,
@@ -404,6 +405,35 @@ describe('Phase 3D recovery and navigation helpers', () => {
     expect(shouldConfirmNavigation('saving')).toBe(true);
     expect(shouldConfirmNavigation('retry')).toBe(true);
     expect(shouldConfirmNavigation('conflict')).toBe(true);
+  });
+
+  it('authorizes exactly one already-confirmed navigation attempt', () => {
+    const controller = new NavigationAuthorizationController(
+      () => 1 as ReturnType<typeof setTimeout>,
+      vi.fn(),
+    );
+
+    expect(controller.consumeAuthorizedAttempt()).toBe(false);
+    controller.authorizeNextAttempt();
+
+    expect(controller.consumeAuthorizedAttempt()).toBe(true);
+    expect(controller.consumeAuthorizedAttempt()).toBe(false);
+  });
+
+  it('resets confirmed navigation authorization when no navigation event consumes it', () => {
+    let resetAuthorization = () => {};
+    const controller = new NavigationAuthorizationController(
+      (callback) => {
+        resetAuthorization = callback;
+        return 1 as ReturnType<typeof setTimeout>;
+      },
+      vi.fn(),
+    );
+
+    controller.authorizeNextAttempt();
+    resetAuthorization();
+
+    expect(controller.consumeAuthorizedAttempt()).toBe(false);
   });
 
   it('keeps a create-draft idempotency key across uncertain retries', () => {

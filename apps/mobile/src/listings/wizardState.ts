@@ -232,6 +232,43 @@ export class DraftCreateIdempotencyController {
 export const shouldConfirmNavigation = (state: SaveState) =>
   state === 'dirty' || state === 'saving' || state === 'retry' || state === 'conflict';
 
+export class NavigationAuthorizationController {
+  private authorized = false;
+  private resetHandle: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly scheduleReset: (callback: () => void) => ReturnType<typeof setTimeout> = (
+      callback,
+    ) => setTimeout(callback, 1_500),
+    private readonly clearScheduledReset: (handle: ReturnType<typeof setTimeout>) => void = (
+      handle,
+    ) => clearTimeout(handle),
+  ) {}
+
+  authorizeNextAttempt() {
+    this.reset();
+    this.authorized = true;
+    this.resetHandle = this.scheduleReset(() => {
+      this.authorized = false;
+      this.resetHandle = null;
+    });
+  }
+
+  consumeAuthorizedAttempt() {
+    if (!this.authorized) return false;
+    this.reset();
+    return true;
+  }
+
+  reset() {
+    this.authorized = false;
+    if (this.resetHandle) {
+      this.clearScheduledReset(this.resetHandle);
+      this.resetHandle = null;
+    }
+  }
+}
+
 export const canSubmitWithSaveState = (state: SaveState) =>
   state !== 'retry' && state !== 'conflict' && state !== 'saving' && state !== 'dirty';
 
