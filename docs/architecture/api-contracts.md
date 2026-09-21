@@ -7,7 +7,7 @@ Owner-Direct Rental Marketplace
 - Base path: `/api/v1`.
 - Transport: HTTPS only.
 - Auth: `Authorization: Bearer <provider identity token>` for protected routes. The initial token source is Firebase Authentication phone OTP.
-- Admin auth: token plus platform admin role, MFA status, and optional allowlist.
+- Admin auth: token plus platform admin role, MFA status, and optional allowlist. Phase 3E admin web uses bearer tokens as a transitional implementation and stores them only in browser session storage; production still requires server-managed admin session hardening with MFA/re-authentication before beta.
 - OTP, map, media, and analytics integrations must be called through provider interfaces. Initial providers are Firebase Authentication phone OTP, Google Maps Platform, Cloudinary, Firebase Analytics, and Sentry.
 - "OwnerDirect" is a temporary internal codename only. Public app name, package identifiers, URLs, support contacts, emergency contacts, and branding values come from configuration.
 - Request ID: clients may send `X-Request-Id`; API always returns `X-Correlation-Id`.
@@ -33,7 +33,7 @@ type ApiError = {
 };
 ```
 
-Common errors: `AUTH_REQUIRED`, `TOKEN_INVALID`, `AGE_DECLARATION_REQUIRED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_FAILED`, `RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `VERSION_CONFLICT`, `STATE_CONFLICT`, `UPLOAD_REJECTED`, `BLOCKED`, `SUSPENDED`, `INTERNAL_ERROR`.
+Common errors: `AUTH_REQUIRED`, `TOKEN_INVALID`, `AGE_DECLARATION_REQUIRED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_FAILED`, `RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `REQUEST_IN_PROGRESS`, `VERSION_CONFLICT`, `STATE_CONFLICT`, `UPLOAD_REJECTED`, `BLOCKED`, `SUSPENDED`, `INTERNAL_ERROR`.
 
 Public release trust model:
 
@@ -192,9 +192,35 @@ Resume stores only a non-sensitive local reference to a known draft ID, category
 
 Phase 3D deliberately continues the low-friction posting decision. It does not add ownership-document, identity-document, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document upload UI or API calls.
 
-### 5.5 Future Phase 3+ Listing, Units, and Media API
+### 5.5 Phase 3E Admin Listing Review API
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, or Phase 3D:
+Implemented under `/api/v1` for authenticated users with operational `moderator` or `administrator` roles. These routes are private admin APIs and do not expose public discovery/search or owner operations.
+
+| Method | Path                                  | Auth                | Request                                                                                                                                 | Response                                      |
+| ------ | ------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| GET    | `/admin/listing-reviews`              | Moderator/admin     | Query: `status=pending`, optional `category`, optional automated `reasonCode`, `order=oldest|newest`, `limit`, `cursor`                 | `{ results: AdminListingReviewQueueItem[], nextCursor? }` |
+| GET    | `/admin/listing-reviews/:id`          | Moderator/admin     | none                                                                                                                                    | `{ review: AdminListingReviewDetail }`        |
+| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin     | `Idempotency-Key` header plus `{ decision, reasonCode, note?, expectedVersion }`                                                        | `{ decision: AdminReviewDecisionRecord, listing: AdminReviewDecisionListingDto }` |
+
+The active review queue returns only listings whose authoritative listing state is currently `manual_review`. It supports cursor pagination with stable oldest/newest ordering and may be filtered by listing category or safe automated-check reason code. The reason filter matches only when the listing's `latestAutomatedCheckRunId` points to a check containing that reason; old check runs do not qualify the listing. Mongo applies the reason filter with an aggregation over the indexed manual-review queue, stable sort/cursor match, conversion of each candidate listing's latest check ID to `ObjectId`, and a bounded `$lookup` to that single latest check. It does not load a global set of automated-check IDs into application memory. Malformed, invalid-date, invalid-ID, or structurally invalid cursors return `400 VALIDATION_FAILED` instead of restarting pagination. Queue DTOs include listing ID, category/title, public location label/city/locality only, current version, timestamps, publisher role/phone-verification summary, safe check reason codes/messages, and guided-photo counts/cover thumbnail.
+
+Review detail includes the private owner/internal listing draft fields required for moderation, publisher declaration summary, guided-photo metadata/display URLs, safe automated-check reason codes/messages, current state/version, and prior review decisions. Exact/private address can appear only in this protected detail response. Queue, decision response, and public responses must not expose exact/private address data. Review DTOs must not expose raw duplicate fingerprints, automated-check evidence blobs, IP/device hashes, provider credentials, raw authentication tokens, Cloudinary secret material, provider asset IDs/public IDs, owner IDs, staff actor IDs, masked phone numbers, unrestricted staff-only notes unrelated to this decision, or unnecessary personal data.
+
+Supported Phase 3E decisions are:
+
+- `approve` with reason `meets_policy`, transitioning `manual_review -> live`.
+- `request_changes` with a non-approval standardized reason, transitioning `manual_review -> changes_required`.
+- `reject` with a non-approval standardized reason, transitioning `manual_review -> rejected`.
+
+Implemented standardized reason codes are `meets_policy`, `missing_or_unclear_information`, `photo_quality_issue`, `contact_info_in_text`, `brokerage_language_detected`, `prohibited_text_detected`, `duplicate_listing_signal`, `inconsistent_category_details`, `unsafe_or_fraud_risk`, and `other_policy_issue`. Moderator notes are optional, bounded to 1000 characters, and are stored only with the review decision, not in logs or public DTOs.
+
+Decision submission is atomic and concurrency-safe. The API requires an `Idempotency-Key`, validates the expected listing version, and accepts only `manual_review` as the source state. Same-key identical retries replay or safely converge on the stored result, including temporary duplicate-key/in-progress races. If the identical request is still in progress after the bounded convergence wait, the API returns retryable `409 REQUEST_IN_PROGRESS`; it does not label the identical request as `IDEMPOTENCY_CONFLICT`. Same-key reuse for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. Stale versions return `VERSION_CONFLICT`; invalid source states return `STATE_CONFLICT`. The Mongo repository commits the listing state/version update, immutable `reviewDecisions` record, listing audit event, and decision idempotency result in one transaction.
+
+Phase 3E deliberately does not implement owner listing operations, material-edit review, public discovery/search/detail/map/media integration, reports/appeals, broader trust-and-fraud tooling, property-proof or identity-document uploads, or any Aadhaar/registry/lease/bill/tax/authorization-document flow.
+
+### 5.6 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, Phase 3D, or Phase 3E:
 
 | Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
 | ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -274,9 +300,9 @@ Report categories are: `broker_pretending_owner`, `brokerage_demanded`, `fake_li
 | Method | Path                                 | Auth                    | Request                               | Response                                   |
 | ------ | ------------------------------------ | ----------------------- | ------------------------------------- | ------------------------------------------ |
 | GET    | `/admin/overview`                    | Admin/moderator         | city/date filters                     | dashboard metrics                          |
-| GET    | `/admin/queues`                      | Admin/moderator         | queue filters                         | queue items                                |
-| GET    | `/admin/listings/:id`                | Admin/moderator         | none                                  | admin listing DTO                          |
-| POST   | `/admin/reviews/:id/decision`        | Moderator/admin         | decision, reason, notes               | review decision                            |
+| GET    | `/admin/listing-reviews`             | Admin/moderator         | status/category/reason/order/cursor   | Phase 3E listing review queue              |
+| GET    | `/admin/listing-reviews/:id`         | Admin/moderator         | none                                  | Phase 3E listing review detail             |
+| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin       | idempotent decision, reason, note     | Phase 3E review decision and listing       |
 | GET    | `/admin/users`                       | Admin                   | filters/cursor                        | users                                      |
 | GET    | `/admin/users/:id`                   | Admin/moderator limited | none                                  | admin user DTO                             |
 | PATCH  | `/admin/users/:id/status`            | Admin                   | status/reason                         | user                                       |
@@ -303,7 +329,7 @@ Report categories are: `broker_pretending_owner`, `brokerage_demanded`, `fake_li
 | GET    | `/admin/required-field-matrices`     | Admin                   | category/status filters               | required-field matrices                    |
 | PATCH  | `/admin/required-field-matrices/:id` | Admin                   | backend validation matrix             | required-field matrix                      |
 
-Listing decision standardized reasons are: `approved`, `more_information_required`, `self_declaration_missing_or_invalid`, `information_mismatch`, `duplicate_listing`, `broker_or_unauthorized_intermediary`, `incorrect_or_hidden_pricing`, `misleading_description`, `property_unavailable_or_stale`, `prohibited_or_unsafe_content`, `privacy_sensitive_information_exposed`, `inappropriate_or_copied_media`, `suspected_scam_or_advance_payment_fraud`, `location_mismatch`, and `other`. `other` requires moderator notes.
+Implemented Phase 3E listing-review reason codes are: `meets_policy`, `missing_or_unclear_information`, `photo_quality_issue`, `contact_info_in_text`, `brokerage_language_detected`, `prohibited_text_detected`, `duplicate_listing_signal`, `inconsistent_category_details`, `unsafe_or_fraud_risk`, and `other_policy_issue`. Later report, appeal, and broad trust-and-fraud operations may add separate reason vocabularies.
 
 Automated risk signals are: `repeated_broker_reports`, `many_unrelated_properties_or_cities`, `duplicate_address_photos_or_description`, `brokerage_commission_or_service_fee_language`, `phone_numbers_inside_images`, `multiple_suspicious_accounts_same_device`, `advance_payment_demands_in_chat`, and `frequent_listing_deletion_and_reposting`.
 
@@ -322,7 +348,7 @@ Supported listing status transitions for full Phase 3+:
 - `live -> expired`
 - `live -> paused`
 
-Phase 3A exposes only private draft create/read/list/autosave. It does not expose these publication or moderation transitions.
+Phase 3A exposes only private draft create/read/list/autosave. Phase 3C implements submission transitions from draft through automated checks. Phase 3E implements only the `manual_review -> live`, `manual_review -> changes_required`, and `manual_review -> rejected` admin decision transitions.
 
 ## 9. Real-Time Socket.IO Contracts
 

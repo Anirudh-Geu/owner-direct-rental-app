@@ -16,6 +16,7 @@ Owner-Direct Rental Marketplace
 - Phase 3A implements private listing draft persistence only. It does not implement media upload, automated checks, moderation decisions, publication, public search, map search, contact, visits, or public listing detail.
 - Phase 3A draft autosave must be persisted with one atomic conditional update on listing ID, owner ID, `draft` status, and expected `version`; the version increments only when that conditional update succeeds.
 - Phase 3C implements private listing submission from `draft` through deterministic automated checks to `live` or `manual_review`. It stores no fabricated risk scores and performs no AI, OCR, computer-vision, or external moderation checks.
+- Phase 3E implements admin review decisions for listings in `manual_review` only. Decisions are idempotent, optimistic-version checked, audited, and transactionally persisted with the listing state change.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -235,13 +236,15 @@ Indexes:
 - `{ status: 1, "location.citySlug": 1, "cost.estimatedBeforeMoveIn": 1 }`
 - `{ status: 1, "freshness.lastConfirmedAt": -1 }`
 - `{ ownerId: 1, status: 1, updatedAt: -1 }`
+- `{ status: 1, category: 1, submittedAt: 1, _id: 1 }`
+- `{ status: 1, category: 1, submittedAt: -1, _id: -1 }`
 - Unique sparse `{ ownerId: 1, createIdempotencyKey: 1 }`
 - `{ _id: 1, ownerId: 1, version: 1 }`
 - `{ latestAutomatedCheckRunId: 1 }` sparse
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, and stable submitted-time cursor pagination.
 
 ### 3.6 `publisherDeclarations`
 
@@ -283,9 +286,9 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 }
 ```
 
-Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`
+Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, `{ result: 1, createdAt: -1 }`, `{ reasonCodes: 1, _id: 1 }`
 
-Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented.
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E review queue reason filtering is applied inside MongoDB: it scans the indexed active review queue in cursor order, converts each candidate listing's `latestAutomatedCheckRunId` to an ObjectId, and performs a bounded `$lookup` to that single latest check with the requested `reasonCodes` value. Historical runs do not qualify a listing for a current reason filter, and the API does not load a global automated-check ID set into Node memory.
 
 ### 3.7.1 `listingSubmissionIdempotencyKeys`
 
@@ -356,19 +359,20 @@ Submission and listing-state audit history.
   _id: ObjectId,
   propertyId: ObjectId | string,
   actorId: ObjectId | string,
-  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed",
+  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed" | "moderation_decision_applied",
   fromStatus?: ListingState,
   toStatus?: ListingState,
   version: number,
   reasonCodes: string[],
   correlationId?: string,
+  safeMetadata?: Record<string, unknown>,
   createdAt: Date
 }
 ```
 
 Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ actorId: 1, createdAt: -1 }`, `{ action: 1 }`
 
-`automated_check_completed`, `state_transition_rejected`, and submission `state_transitioned` records store the applicable safe reason codes. Audit entries do not store exact address data, fingerprint material, IP/device hashes, provider secrets, or internal evidence blobs.
+`automated_check_completed`, `state_transition_rejected`, submission `state_transitioned`, and Phase 3E `moderation_decision_applied` records store applicable safe reason codes. Moderation audit metadata is bounded to safe fields such as decision ID, decision type, and whether a note exists; unrestricted note text remains on the review decision record. Audit entries do not store exact address data, fingerprint material, IP/device hashes, provider secrets, raw auth tokens, or internal evidence blobs.
 
 ### 3.8 `propertyVersions`
 
@@ -554,9 +558,13 @@ Indexes: `{ status: 1, severity: -1, createdAt: 1 }`, `{ targetType: 1, targetId
   targetType: "property" | "media" | "report" | "appeal" | "user",
   targetId: ObjectId,
   reviewerId: ObjectId,
-  decision: "approved" | "changes_required" | "rejected" | "hidden" | "suspended" | "restored" | "upheld" | "overturned",
-  standardizedReason: "approved" | "more_information_required" | "self_declaration_missing_or_invalid" | "information_mismatch" | "duplicate_listing" | "broker_or_unauthorized_intermediary" | "incorrect_or_hidden_pricing" | "misleading_description" | "property_unavailable_or_stale" | "prohibited_or_unsafe_content" | "privacy_sensitive_information_exposed" | "inappropriate_or_copied_media" | "suspected_scam_or_advance_payment_fraud" | "location_mismatch" | "other",
+  decision: "approve" | "request_changes" | "reject" | "approved" | "changes_required" | "rejected" | "hidden" | "suspended" | "restored" | "upheld" | "overturned",
+  standardizedReason: "meets_policy" | "missing_or_unclear_information" | "photo_quality_issue" | "contact_info_in_text" | "brokerage_language_detected" | "prohibited_text_detected" | "duplicate_listing_signal" | "inconsistent_category_details" | "unsafe_or_fraud_risk" | "other_policy_issue" | string,
   notes?: string,
+  fromStatus?: ListingState,
+  toStatus?: ListingState,
+  listingVersion?: number,
+  correlationId?: string,
   beforeSummary?: Record<string, unknown>,
   afterSummary?: Record<string, unknown>,
   linkedDecisionId?: ObjectId,
@@ -565,7 +573,31 @@ Indexes: `{ status: 1, severity: -1, createdAt: 1 }`, `{ targetType: 1, targetId
 }
 ```
 
-Indexes: `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ reviewerId: 1, createdAt: -1 }`, `{ decision: 1, createdAt: -1 }`, `{ retainUntil: 1 }`
+Indexes: `{ targetType: 1, targetId: 1, createdAt: -1 }`, `{ reviewerId: 1, createdAt: -1 }`, `{ targetType: 1, targetId: 1, decision: 1, createdAt: -1 }`, `{ retainUntil: 1 }`
+
+Phase 3E listing review decisions use `approve`, `request_changes`, and `reject` as the API/persistence decision names while retaining earlier enum values for future/non-listing review compatibility. The persisted note is bounded to 1000 characters by the API contract and is not copied into listing audit metadata or logs.
+
+### 3.19.1 `listingReviewDecisionIdempotencyKeys`
+
+Durable idempotency records for `POST /api/v1/admin/listing-reviews/:id/decisions`.
+
+```ts
+{
+  _id: ObjectId,
+  key: string,
+  actorId: ObjectId | string,
+  listingId: ObjectId | string,
+  requestFingerprint: string,
+  status: "in_progress" | "stored",
+  result?: ListingReviewDecisionStoredResult,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ key: 1 }`, `{ actorId: 1, listingId: 1, updatedAt: -1 }`
+
+The request fingerprint covers actor, listing, endpoint, method, and the decision request body. Same-key identical retries replay stored success or stored error outcomes. Temporary `in_progress` duplicate-key races are retried by the service for a bounded convergence window. If the identical request is still in progress after that wait, the API returns retryable `REQUEST_IN_PROGRESS`; it is not a key conflict. Reusing a key for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. The listing update, `reviewDecisions` insert, `listingAuditEvents` insert, and stored idempotency result are committed in one MongoDB transaction.
 
 ### 3.20 `appeals`
 

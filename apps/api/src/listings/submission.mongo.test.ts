@@ -290,6 +290,7 @@ beforeEach(async () => {
     models.ReviewDecision.deleteMany({}),
     models.ListingAuditEvent.deleteMany({}),
     models.ListingSubmissionIdempotency.deleteMany({}),
+    models.ListingReviewDecisionIdempotency.deleteMany({}),
     models.ListingFingerprintGuard.deleteMany({}),
     models.ListingSubmissionAttemptLedger.deleteMany({}),
     mediaModels.MediaAsset.deleteMany({}),

@@ -1,4 +1,7 @@
 import type {
+  AdminListingReviewDecision,
+  AdminListingReviewFilters,
+  AdminListingReviewReasonCode,
   AutomatedListingCheckProvider,
   AutomatedListingCheckDecision,
   AutomatedListingCheckReasonCode,
@@ -27,6 +30,100 @@ export interface StoredListing {
   liveAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface StoredPublisherDeclaration {
+  id: string;
+  userId: string;
+  propertyId: string;
+  publisherRole: PublisherRole;
+  declarationTextVersion: string;
+  declarationTextHash: string;
+  declaredAge18: boolean;
+  declaredNoBrokerage: boolean;
+  termsVersion: string;
+  acceptedAt: Date;
+}
+
+export interface StoredAutomatedCheckRun {
+  id: string;
+  runId: string;
+  propertyId: string;
+  triggeredBy: string;
+  trigger: 'submit';
+  result: AutomatedListingCheckDecision;
+  reasonCodes: AutomatedListingCheckReasonCode[];
+  messages: string[];
+  createdAt: Date;
+}
+
+export interface StoredReviewDecision {
+  id: string;
+  targetId: string;
+  reviewerId: string;
+  decision: AdminListingReviewDecision;
+  fromStatus: ListingState;
+  toStatus: ListingState;
+  reasonCode: AdminListingReviewReasonCode;
+  note?: string;
+  listingVersion: number;
+  correlationId?: string;
+  createdAt: Date;
+}
+
+export interface StoredListingAuditEvent {
+  id: string;
+  propertyId: string;
+  actorId: string;
+  action:
+    | 'draft_created'
+    | 'draft_autosaved'
+    | 'state_transition_requested'
+    | 'state_transition_rejected'
+    | 'state_transitioned'
+    | 'publisher_declaration_recorded'
+    | 'automated_check_completed'
+    | 'moderation_decision_applied';
+  fromStatus?: ListingState;
+  toStatus?: ListingState;
+  version: number;
+  reasonCodes: string[];
+  correlationId?: string;
+  createdAt: Date;
+}
+
+export interface ListingReviewSnapshot {
+  listing: StoredListing;
+  declaration?: StoredPublisherDeclaration;
+  latestCheck?: StoredAutomatedCheckRun;
+  decisions: StoredReviewDecision[];
+  auditEvents: StoredListingAuditEvent[];
+}
+
+export type ListingReviewDecisionStoredResult =
+  | {
+      ok: true;
+      status: 200;
+      decision: StoredReviewDecision;
+      listing: StoredListing;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: 'VALIDATION_FAILED' | 'VERSION_CONFLICT' | 'STATE_CONFLICT' | 'NOT_FOUND';
+      message: string;
+      details?: unknown;
+    };
+
+export type ListingReviewDecisionPersistResult =
+  | { ok: true; stored: ListingReviewDecisionStoredResult }
+  | { ok: false; reason: 'idempotency_conflict' | 'in_progress' };
+
+export class InvalidReviewCursorError extends Error {
+  constructor() {
+    super('Review queue cursor is invalid');
+    this.name = 'InvalidReviewCursorError';
+  }
 }
 
 export type ListingPatchData = Omit<ListingDraftUpdateRequest, 'version' | 'targetStatus'>;
@@ -132,4 +229,20 @@ export interface ListingRepository {
     fingerprintPepper: string;
     correlationId?: string;
   }): Promise<ListingSubmissionPersistResult>;
+  listReviewQueue(input: AdminListingReviewFilters): Promise<{
+    results: ListingReviewSnapshot[];
+    nextCursor?: string;
+  }>;
+  getReviewSnapshot(listingId: string): Promise<ListingReviewSnapshot | null>;
+  decideListingReview(input: {
+    actorId: string;
+    listingId: string;
+    idempotencyKey: string;
+    requestFingerprint: string;
+    decision: AdminListingReviewDecision;
+    reasonCode: AdminListingReviewReasonCode;
+    note?: string;
+    expectedVersion: number;
+    correlationId?: string;
+  }): Promise<ListingReviewDecisionPersistResult>;
 }

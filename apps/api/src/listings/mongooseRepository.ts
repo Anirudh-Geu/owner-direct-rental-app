@@ -1,5 +1,8 @@
 import mongoose, { Schema, Types, model, type Model } from 'mongoose';
 import {
+  type AdminListingReviewDecision,
+  type AdminListingReviewFilters,
+  type AdminListingReviewReasonCode,
   listingCategories,
   listingStates,
   type AutomatedListingCheckReasonCode,
@@ -12,10 +15,18 @@ import {
 import { opaqueId } from '../auth/hash.js';
 import { getMediaModels, toStoredMediaAsset } from '../media/mongooseRepository.js';
 import { fingerprintForListing } from './fingerprints.js';
+import { InvalidReviewCursorError } from './repository.js';
 import type {
   ListingDraftData,
   ListingRepository,
   ListingDuplicateSignals,
+  ListingReviewDecisionPersistResult,
+  ListingReviewDecisionStoredResult,
+  ListingReviewSnapshot,
+  StoredAutomatedCheckRun,
+  StoredListingAuditEvent,
+  StoredPublisherDeclaration,
+  StoredReviewDecision,
   ListingSubmissionStoredResult,
   StoredListing,
 } from './repository.js';
@@ -87,6 +98,18 @@ interface AutomatedCheckDocument {
   createdAt: Date;
 }
 
+interface ListingReviewDecisionIdempotencyDocument {
+  _id: Types.ObjectId;
+  key: string;
+  actorId: string;
+  listingId: string;
+  requestFingerprint: string;
+  status: 'in_progress' | 'stored';
+  result?: ListingReviewDecisionStoredResult;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 interface ListingSubmissionIdempotencyDocument {
   _id: Types.ObjectId;
   key: string;
@@ -125,6 +148,9 @@ interface ReviewDecisionDocument {
   targetId: string;
   reviewerId: string;
   decision:
+    | 'approve'
+    | 'request_changes'
+    | 'reject'
     | 'approved'
     | 'changes_required'
     | 'rejected'
@@ -135,6 +161,10 @@ interface ReviewDecisionDocument {
     | 'overturned';
   standardizedReason: string;
   notes?: string;
+  fromStatus?: ListingState;
+  toStatus?: ListingState;
+  listingVersion?: number;
+  correlationId?: string;
   linkedDecisionId?: string;
   retainUntil?: Date;
   createdAt: Date;
@@ -151,12 +181,14 @@ interface ListingAuditEventDocument {
     | 'state_transition_rejected'
     | 'state_transitioned'
     | 'publisher_declaration_recorded'
-    | 'automated_check_completed';
+    | 'automated_check_completed'
+    | 'moderation_decision_applied';
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
-  reasonCodes: AutomatedListingCheckReasonCode[];
+  reasonCodes: string[];
   correlationId?: string;
+  safeMetadata?: Record<string, unknown>;
   createdAt: Date;
 }
 
@@ -180,6 +212,9 @@ const automatedCheckResults = [
 ] as const;
 const reviewTargetTypes = ['property', 'media', 'report', 'appeal', 'user'] as const;
 const reviewDecisions = [
+  'approve',
+  'request_changes',
+  'reject',
   'approved',
   'changes_required',
   'rejected',
@@ -197,6 +232,7 @@ const auditActions = [
   'state_transitioned',
   'publisher_declaration_recorded',
   'automated_check_completed',
+  'moderation_decision_applied',
 ] as const;
 
 const propertySchema = new Schema<PropertyDocument>(
@@ -224,6 +260,8 @@ const propertySchema = new Schema<PropertyDocument>(
 );
 propertySchema.index({ ownerId: 1, status: 1, updatedAt: -1 });
 propertySchema.index({ status: 1, category: 1, updatedAt: -1 });
+propertySchema.index({ status: 1, category: 1, submittedAt: 1, _id: 1 });
+propertySchema.index({ status: 1, category: 1, submittedAt: -1, _id: -1 });
 propertySchema.index({ status: 1, 'location.city': 1, category: 1 });
 propertySchema.index({ 'location.approximatePoint': '2dsphere' });
 propertySchema.index({ ownerId: 1, createIdempotencyKey: 1 }, { unique: true, sparse: true });
@@ -281,6 +319,7 @@ const automatedCheckSchema = new Schema<AutomatedCheckDocument>(
 );
 automatedCheckSchema.index({ propertyId: 1, createdAt: -1 });
 automatedCheckSchema.index({ result: 1, createdAt: -1 });
+automatedCheckSchema.index({ reasonCodes: 1, _id: 1 });
 
 const submissionIdempotencySchema = new Schema<ListingSubmissionIdempotencyDocument>(
   {
@@ -295,6 +334,21 @@ const submissionIdempotencySchema = new Schema<ListingSubmissionIdempotencyDocum
 );
 submissionIdempotencySchema.index({ key: 1 }, { unique: true });
 submissionIdempotencySchema.index({ ownerId: 1, listingId: 1, updatedAt: -1 });
+
+const listingReviewDecisionIdempotencySchema =
+  new Schema<ListingReviewDecisionIdempotencyDocument>(
+    {
+      key: { type: String, required: true },
+      actorId: { type: String, required: true, index: true },
+      listingId: { type: String, required: true, index: true },
+      requestFingerprint: { type: String, required: true },
+      status: { type: String, enum: ['in_progress', 'stored'], required: true },
+      result: { type: Schema.Types.Mixed },
+    },
+    { timestamps: true, collection: 'listingReviewDecisionIdempotencyKeys' },
+  );
+listingReviewDecisionIdempotencySchema.index({ key: 1 }, { unique: true });
+listingReviewDecisionIdempotencySchema.index({ actorId: 1, listingId: 1, updatedAt: -1 });
 
 const listingFingerprintGuardSchema = new Schema<ListingFingerprintGuardDocument>(
   {
@@ -333,6 +387,10 @@ const reviewDecisionSchema = new Schema<ReviewDecisionDocument>(
     decision: { type: String, enum: reviewDecisions, required: true, index: true },
     standardizedReason: { type: String, required: true },
     notes: String,
+    fromStatus: { type: String, enum: listingStates },
+    toStatus: { type: String, enum: listingStates },
+    listingVersion: Number,
+    correlationId: String,
     linkedDecisionId: String,
     retainUntil: Date,
     createdAt: { type: Date, required: true, default: Date.now },
@@ -341,6 +399,7 @@ const reviewDecisionSchema = new Schema<ReviewDecisionDocument>(
 );
 reviewDecisionSchema.index({ targetType: 1, targetId: 1, createdAt: -1 });
 reviewDecisionSchema.index({ reviewerId: 1, createdAt: -1 });
+reviewDecisionSchema.index({ targetType: 1, targetId: 1, decision: 1, createdAt: -1 });
 reviewDecisionSchema.index({ retainUntil: 1 });
 
 const listingAuditEventSchema = new Schema<ListingAuditEventDocument>(
@@ -353,6 +412,7 @@ const listingAuditEventSchema = new Schema<ListingAuditEventDocument>(
     version: { type: Number, required: true },
     reasonCodes: { type: [String], default: [] },
     correlationId: String,
+    safeMetadata: { type: Schema.Types.Mixed },
     createdAt: { type: Date, required: true, default: Date.now },
   },
   { collection: 'listingAuditEvents' },
@@ -380,6 +440,14 @@ export const getListingModels = () => ({
     model<ListingSubmissionIdempotencyDocument>(
       'ListingSubmissionIdempotency',
       submissionIdempotencySchema,
+    ),
+  ListingReviewDecisionIdempotency:
+    (mongoose.models.ListingReviewDecisionIdempotency as
+      | Model<ListingReviewDecisionIdempotencyDocument>
+      | undefined) ??
+    model<ListingReviewDecisionIdempotencyDocument>(
+      'ListingReviewDecisionIdempotency',
+      listingReviewDecisionIdempotencySchema,
     ),
   ListingFingerprintGuard:
     (mongoose.models.ListingFingerprintGuard as
@@ -412,6 +480,7 @@ export class MongooseListingRepository implements ListingRepository {
   constructor(
     private readonly faults: {
       failSubmitBeforeIdempotencyStore?: () => boolean;
+      failReviewDecisionBeforeIdempotencyStore?: () => boolean;
       submissionNow?: () => Date;
     } = {},
   ) {}
@@ -846,6 +915,272 @@ export class MongooseListingRepository implements ListingRepository {
     });
   }
 
+  async listReviewQueue(input: AdminListingReviewFilters) {
+    const direction = input.order === 'oldest' ? 1 : -1;
+    const cursor = input.cursor ? decodeReviewCursor(input.cursor) : undefined;
+    const submittedAtCursor = cursor ? new Date(cursor.submittedAt) : undefined;
+    if (cursor && !Types.ObjectId.isValid(cursor.id)) {
+      throw new InvalidReviewCursorError();
+    }
+    const filter: Record<string, unknown> = {
+      status: 'manual_review',
+      ...(input.category ? { category: input.category } : {}),
+      ...(cursor && submittedAtCursor
+        ? {
+            $or:
+              input.order === 'oldest'
+                ? [
+                    { submittedAt: { $gt: submittedAtCursor } },
+                    { submittedAt: submittedAtCursor, _id: { $gt: new Types.ObjectId(cursor.id) } },
+                  ]
+                : [
+                    { submittedAt: { $lt: submittedAtCursor } },
+                    { submittedAt: submittedAtCursor, _id: { $lt: new Types.ObjectId(cursor.id) } },
+                  ],
+          }
+        : {}),
+    };
+    const records = input.reasonCode
+      ? await this.models.Property.aggregate<PropertyDocument>([
+          { $match: filter },
+          { $sort: { submittedAt: direction, _id: direction } },
+          {
+            $addFields: {
+              latestAutomatedCheckObjectId: {
+                $convert: {
+                  input: '$latestAutomatedCheckRunId',
+                  to: 'objectId',
+                  onError: null,
+                  onNull: null,
+                },
+              },
+            },
+          },
+          {
+            $lookup: {
+              from: 'automatedCheckRuns',
+              localField: 'latestAutomatedCheckObjectId',
+              foreignField: '_id',
+              as: 'latestReasonCheck',
+              pipeline: [{ $match: { reasonCodes: input.reasonCode } }],
+            },
+          },
+          { $match: { latestReasonCheck: { $ne: [] } } },
+          { $project: { latestAutomatedCheckObjectId: 0, latestReasonCheck: 0 } },
+          { $limit: input.limit + 1 },
+        ])
+      : await this.models.Property.find(filter)
+          .sort({ submittedAt: direction, _id: direction })
+          .limit(input.limit + 1)
+          .lean<PropertyDocument[]>();
+    const limited = records.slice(0, input.limit);
+    const hasMore = records.length > input.limit;
+    const cursorRecord = limited.at(-1);
+    return {
+      results: await Promise.all(limited.map((record) => this.snapshotForRecord(record))),
+      ...(hasMore && cursorRecord
+        ? { nextCursor: encodeReviewCursor(toStoredListing(cursorRecord)) }
+        : {}),
+    };
+  }
+
+  async getReviewSnapshot(listingId: string) {
+    if (!Types.ObjectId.isValid(listingId)) return null;
+    const record = await this.models.Property.findById(listingId).lean<PropertyDocument | null>();
+    return record ? this.snapshotForRecord(record) : null;
+  }
+
+  async decideListingReview(input: Parameters<ListingRepository['decideListingReview']>[0]) {
+    if (!Types.ObjectId.isValid(input.listingId)) {
+      return {
+        ok: true as const,
+        stored: {
+          ok: false as const,
+          status: 404,
+          code: 'NOT_FOUND' as const,
+          message: 'Listing was not found',
+        },
+      };
+    }
+
+    return this.withRetryableTransaction<ListingReviewDecisionPersistResult>(async (session) => {
+      const existing = await this.models.ListingReviewDecisionIdempotency.findOne({
+        key: input.idempotencyKey,
+      })
+        .session(session)
+        .lean<ListingReviewDecisionIdempotencyDocument | null>();
+      if (existing) {
+        if (
+          existing.actorId !== input.actorId ||
+          existing.listingId !== input.listingId ||
+          existing.requestFingerprint !== input.requestFingerprint
+        ) {
+          return { ok: false as const, reason: 'idempotency_conflict' as const };
+        }
+        if (existing.status === 'stored' && existing.result) {
+          return { ok: true as const, stored: existing.result };
+        }
+        return { ok: false as const, reason: 'in_progress' as const };
+      }
+
+      await this.models.ListingReviewDecisionIdempotency.create(
+        [
+          {
+            key: input.idempotencyKey,
+            actorId: input.actorId,
+            listingId: input.listingId,
+            requestFingerprint: input.requestFingerprint,
+            status: 'in_progress',
+          },
+        ],
+        { session, ordered: true },
+      );
+
+      const current = await this.models.Property.findById(input.listingId)
+        .session(session)
+        .lean<PropertyDocument | null>();
+      let stored: ListingReviewDecisionStoredResult;
+      if (!current) {
+        stored = {
+          ok: false,
+          status: 404,
+          code: 'NOT_FOUND',
+          message: 'Listing was not found',
+        };
+      } else if (current.status !== 'manual_review') {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'STATE_CONFLICT',
+          message: 'Only listings awaiting manual review can receive moderation decisions',
+          details: { currentStatus: current.status },
+        };
+      } else if (current.version !== input.expectedVersion) {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'VERSION_CONFLICT',
+          message: 'Listing has changed since this review was loaded',
+          details: { expectedVersion: current.version, receivedVersion: input.expectedVersion },
+        };
+      } else {
+        const now = new Date();
+        const toStatus = statusForDecision(input.decision);
+        const update = {
+          $set: {
+            status: toStatus,
+            ...(toStatus === 'live' ? { liveAt: now } : {}),
+          },
+          $inc: { version: 1 },
+        };
+        const updated = await this.models.Property.findOneAndUpdate(
+          {
+            _id: input.listingId,
+            status: 'manual_review',
+            version: input.expectedVersion,
+          },
+          update,
+          { new: true, session, runValidators: true },
+        ).lean<PropertyDocument | null>();
+        if (!updated) {
+          stored = {
+            ok: false,
+            status: 409,
+            code: 'VERSION_CONFLICT',
+            message: 'Listing has changed since this review was loaded',
+            details: { receivedVersion: input.expectedVersion },
+          };
+        } else {
+          const [decisionRecord] = await this.models.ReviewDecision.create(
+            [
+              {
+                targetType: 'property',
+                targetId: input.listingId,
+                reviewerId: input.actorId,
+                decision: input.decision,
+                standardizedReason: input.reasonCode,
+                ...(input.note ? { notes: input.note } : {}),
+                fromStatus: current.status,
+                toStatus,
+                listingVersion: updated.version,
+                correlationId: input.correlationId,
+                createdAt: now,
+              },
+            ],
+            { session, ordered: true },
+          );
+          if (!decisionRecord) throw new Error('Review decision creation failed');
+          const decision = toStoredReviewDecision(decisionRecord.toObject());
+          await this.models.ListingAuditEvent.create(
+            [
+              {
+                propertyId: input.listingId,
+                actorId: input.actorId,
+                action: 'moderation_decision_applied',
+                fromStatus: current.status,
+                toStatus,
+                version: updated.version,
+                reasonCodes: [input.reasonCode],
+                correlationId: input.correlationId,
+                safeMetadata: {
+                  decisionId: decision.id,
+                  decision: input.decision,
+                  notePresent: Boolean(input.note),
+                },
+                createdAt: now,
+              },
+            ],
+            { session, ordered: true },
+          );
+          stored = {
+            ok: true,
+            status: 200,
+            decision,
+            listing: toStoredListing(updated),
+          };
+        }
+      }
+
+      if (this.faults.failReviewDecisionBeforeIdempotencyStore?.()) {
+        throw new Error('Injected listing review decision finalization fault');
+      }
+      await this.models.ListingReviewDecisionIdempotency.updateOne(
+        { key: input.idempotencyKey, actorId: input.actorId, listingId: input.listingId },
+        { $set: { status: 'stored', result: stored } },
+        { session },
+      );
+      return { ok: true as const, stored };
+    });
+  }
+
+  private async snapshotForRecord(record: PropertyDocument): Promise<ListingReviewSnapshot> {
+    const [declaration, latestCheck, decisions, auditEvents] = await Promise.all([
+      record.declarationId && Types.ObjectId.isValid(record.declarationId)
+        ? this.models.PublisherDeclaration.findById(record.declarationId).lean<
+            PublisherDeclarationDocument | null
+          >()
+        : Promise.resolve(null),
+      record.latestAutomatedCheckRunId && Types.ObjectId.isValid(record.latestAutomatedCheckRunId)
+        ? this.models.AutomatedCheck.findById(record.latestAutomatedCheckRunId).lean<
+            AutomatedCheckDocument | null
+          >()
+        : Promise.resolve(null),
+      this.models.ReviewDecision.find({ targetType: 'property', targetId: record._id.toString() })
+        .sort({ createdAt: -1 })
+        .lean<ReviewDecisionDocument[]>(),
+      this.models.ListingAuditEvent.find({ propertyId: record._id.toString() })
+        .sort({ createdAt: -1 })
+        .lean<ListingAuditEventDocument[]>(),
+    ]);
+    return {
+      listing: toStoredListing(record),
+      ...(declaration ? { declaration: toStoredPublisherDeclaration(declaration) } : {}),
+      ...(latestCheck ? { latestCheck: toStoredAutomatedCheck(latestCheck) } : {}),
+      decisions: decisions.map(toStoredReviewDecision),
+      auditEvents: auditEvents.map(toStoredAuditEvent),
+    };
+  }
+
   private async listReadyMediaForSubmission(
     listingId: string,
     ownerId: string,
@@ -960,6 +1295,102 @@ export const toStoredListing = (record: PropertyDocument): StoredListing => ({
   createdAt: record.createdAt,
   updatedAt: record.updatedAt,
 });
+
+const toStoredPublisherDeclaration = (
+  record: PublisherDeclarationDocument,
+): StoredPublisherDeclaration => ({
+  id: record._id.toString(),
+  userId: record.userId,
+  propertyId: record.propertyId,
+  publisherRole: record.publisherRole,
+  declarationTextVersion: record.declarationTextVersion,
+  declarationTextHash: record.declarationTextHash,
+  declaredAge18: record.declaredAge18,
+  declaredNoBrokerage: record.declaredNoBrokerage,
+  termsVersion: record.termsVersion,
+  acceptedAt: record.acceptedAt,
+});
+
+const toStoredAutomatedCheck = (record: AutomatedCheckDocument): StoredAutomatedCheckRun => ({
+  id: record._id.toString(),
+  runId: record.runId,
+  propertyId: record.propertyId,
+  triggeredBy: record.triggeredBy,
+  trigger: 'submit',
+  result: record.result as StoredAutomatedCheckRun['result'],
+  reasonCodes: record.reasonCodes as AutomatedListingCheckReasonCode[],
+  messages: record.messages,
+  createdAt: record.createdAt,
+});
+
+const toStoredReviewDecision = (record: ReviewDecisionDocument): StoredReviewDecision => ({
+  id: record._id.toString(),
+  targetId: record.targetId,
+  reviewerId: record.reviewerId,
+  decision: normalizeReviewDecision(record.decision),
+  fromStatus: record.fromStatus ?? 'manual_review',
+  toStatus: record.toStatus ?? statusForDecision(normalizeReviewDecision(record.decision)),
+  reasonCode: record.standardizedReason as AdminListingReviewReasonCode,
+  ...(record.notes ? { note: record.notes } : {}),
+  listingVersion: record.listingVersion ?? 1,
+  ...(record.correlationId ? { correlationId: record.correlationId } : {}),
+  createdAt: record.createdAt,
+});
+
+const toStoredAuditEvent = (record: ListingAuditEventDocument): StoredListingAuditEvent => ({
+  id: record._id.toString(),
+  propertyId: record.propertyId,
+  actorId: record.actorId,
+  action: record.action,
+  ...(record.fromStatus ? { fromStatus: record.fromStatus } : {}),
+  ...(record.toStatus ? { toStatus: record.toStatus } : {}),
+  version: record.version,
+  reasonCodes: record.reasonCodes,
+  ...(record.correlationId ? { correlationId: record.correlationId } : {}),
+  createdAt: record.createdAt,
+});
+
+const normalizeReviewDecision = (decision: ReviewDecisionDocument['decision']) => {
+  if (decision === 'approved') return 'approve';
+  if (decision === 'changes_required') return 'request_changes';
+  if (decision === 'rejected') return 'reject';
+  return decision as AdminListingReviewDecision;
+};
+
+const statusForDecision = (decision: AdminListingReviewDecision): ListingState => {
+  if (decision === 'approve') return 'live';
+  if (decision === 'request_changes') return 'changes_required';
+  return 'rejected';
+};
+
+const encodeReviewCursor = (listing: StoredListing) =>
+  Buffer.from(
+    JSON.stringify({
+      submittedAt: (listing.submittedAt ?? listing.updatedAt).toISOString(),
+      id: listing.id,
+    }),
+    'utf8',
+  ).toString('base64url');
+
+const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string } => {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      submittedAt?: unknown;
+      id?: unknown;
+    };
+    if (
+      typeof parsed.submittedAt === 'string' &&
+      Number.isFinite(Date.parse(parsed.submittedAt)) &&
+      typeof parsed.id === 'string' &&
+      /^[A-Za-z0-9._:-]+$/.test(parsed.id)
+    ) {
+      return { submittedAt: parsed.submittedAt, id: parsed.id };
+    }
+  } catch {
+    throw new InvalidReviewCursorError();
+  }
+  throw new InvalidReviewCursorError();
+};
 
 const locationIndexFields = (draft: ListingDraftData): PropertyDocument['location'] => {
   const coordinates = draft.location?.approximateGeo

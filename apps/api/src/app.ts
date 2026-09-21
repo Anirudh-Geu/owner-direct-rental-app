@@ -16,6 +16,7 @@ import { createAuthRouter } from './auth/routes.js';
 import type { ListingRepository } from './listings/repository.js';
 import { InMemoryListingRepository } from './listings/memoryRepository.js';
 import { createListingRouter } from './listings/routes.js';
+import { createAdminListingReviewRouter } from './listings/adminReviewRoutes.js';
 import type { MediaProvider } from '@rental/contracts';
 import type { MediaRepository } from './media/repository.js';
 import { InMemoryMediaRepository } from './media/memoryRepository.js';
@@ -66,6 +67,16 @@ export const createApp = (
       }),
   );
   router.use(createAuthRouter(auth, sessions));
+  router.use(
+    createAdminListingReviewRouter(
+      auth,
+      sessions,
+      repository,
+      listingRepository,
+      mediaRepository,
+      mediaProvider,
+    ),
+  );
   router.use(createListingRouter(env, auth, sessions, listingRepository, mediaRepository));
   router.use(
     createMediaRouter(env, auth, sessions, listingRepository, mediaRepository, mediaProvider),
