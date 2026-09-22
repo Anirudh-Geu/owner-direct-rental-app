@@ -2,6 +2,7 @@ import type {
   AdminListingReviewDecision,
   AdminListingReviewFilters,
   AdminListingReviewReasonCode,
+  ListingEditSubmitResult,
   ListingRequiredFieldSource,
   ListingState,
   ListingSubmissionResult,
@@ -11,6 +12,8 @@ import type { MediaRepository } from '../media/repository.js';
 import { fingerprintForListing, type ListingFingerprintParts } from './fingerprints.js';
 import type {
   ListingRepository,
+  ListingEditPersistResult,
+  ListingEditStoredResult,
   ListingReviewDecisionPersistResult,
   ListingReviewDecisionStoredResult,
   ListingReviewSnapshot,
@@ -20,6 +23,7 @@ import type {
   StoredReviewDecision,
   ListingSubmissionStoredResult,
   StoredListing,
+  StoredPendingListingRevision,
 } from './repository.js';
 import { InvalidReviewCursorError } from './repository.js';
 
@@ -33,6 +37,16 @@ export class InMemoryListingRepository implements ListingRepository {
       requestFingerprint: string;
       status: 'in_progress' | 'stored';
       result?: ListingSubmissionStoredResult;
+    }
+  >();
+  private readonly edits = new Map<
+    string,
+    {
+      ownerId: string;
+      listingId: string;
+      requestFingerprint: string;
+      status: 'in_progress' | 'stored';
+      result?: ListingEditStoredResult;
     }
   >();
   private readonly fingerprints: ListingFingerprintParts[] = [];
@@ -127,6 +141,331 @@ export class InMemoryListingRepository implements ListingRepository {
       version: updated.version,
       reasonCodes: [],
       createdAt: updated.updatedAt,
+    });
+    return { ok: true as const, listing: updated };
+  }
+
+  async submitListingEdit(
+    input: Parameters<ListingRepository['submitListingEdit']>[0],
+  ): Promise<ListingEditPersistResult> {
+    const existing = this.edits.get(input.idempotencyKey);
+    if (existing) {
+      if (
+        existing.ownerId !== input.ownerId ||
+        existing.listingId !== input.listingId ||
+        existing.requestFingerprint !== input.requestFingerprint
+      ) {
+        return { ok: false, reason: 'idempotency_conflict' };
+      }
+      if (existing.status === 'stored' && existing.result) {
+        return { ok: true, stored: existing.result };
+      }
+      return { ok: false, reason: 'in_progress' };
+    }
+
+    this.edits.set(input.idempotencyKey, {
+      ownerId: input.ownerId,
+      listingId: input.listingId,
+      requestFingerprint: input.requestFingerprint,
+      status: 'in_progress',
+    });
+
+    const current = this.listings.get(input.listingId);
+    let stored: ListingEditStoredResult;
+    if (!current || current.ownerId !== input.ownerId) {
+      stored = { ok: false, status: 404, code: 'NOT_FOUND', message: 'Listing was not found' };
+    } else if (current.status !== 'live') {
+      stored = {
+        ok: false,
+        status: 409,
+        code: 'STATE_CONFLICT',
+        message: 'Only live listings can be edited through revision review',
+        details: { currentStatus: current.status },
+      };
+    } else if (current.version !== input.expectedVersion) {
+      stored = {
+        ok: false,
+        status: 409,
+        code: 'VERSION_CONFLICT',
+        message: 'Listing has changed since this edit was loaded',
+        details: { expectedVersion: current.version, receivedVersion: input.expectedVersion },
+      };
+    } else if (current.pendingRevision?.status === 'manual_review') {
+      stored = {
+        ok: false,
+        status: 409,
+        code: 'STATE_CONFLICT',
+        message: 'A material edit is already pending review',
+        details: { pendingRevisionId: current.pendingRevision.id },
+      };
+    } else if (
+      input.expectedMediaOrderVersion !== undefined &&
+      this.media &&
+      (await this.media.getListingOrderVersion(current.id, input.ownerId)) !==
+        input.expectedMediaOrderVersion
+    ) {
+      stored = {
+        ok: false,
+        status: 409,
+        code: 'VERSION_CONFLICT',
+        message: 'Listing media changed since this edit was loaded',
+        details: { receivedVersion: input.expectedMediaOrderVersion },
+      };
+    } else if (input.changedFields.length === 0) {
+      stored = {
+        ok: true,
+        status: 200,
+        listing: current,
+        data: editResult({
+          listing: current,
+          classification: 'harmless',
+          changedFields: [],
+          messages: ['No listing fields changed.'],
+        }),
+      };
+    } else if (input.classification === 'harmless') {
+      const now = new Date();
+      const updated = {
+        ...current,
+        category: input.category,
+        draft: input.draft,
+        version: current.version + 1,
+        updatedAt: now,
+      };
+      this.listings.set(current.id, updated);
+      this.audits.push({
+        id: opaqueId(),
+        propertyId: current.id,
+        actorId: input.ownerId,
+        action: 'edit_revision_applied',
+        fromStatus: 'live',
+        toStatus: 'live',
+        version: updated.version,
+        reasonCodes: [],
+        ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+        createdAt: now,
+      });
+      stored = {
+        ok: true,
+        status: 200,
+        listing: updated,
+        data: editResult({
+          listing: updated,
+          classification: 'harmless',
+          changedFields: input.changedFields,
+          messages: ['Availability changes were applied to the live listing.'],
+        }),
+      };
+    } else {
+      const now = new Date();
+      const media = (await this.media?.listActiveForListing(current.id, input.ownerId)) ?? [];
+      const readyMedia = media.filter((asset) => asset.status === 'ready');
+      const proposal: StoredListing = {
+        ...current,
+        category: input.category,
+        draft: input.draft,
+      };
+      const priorAttempts = this.attempts.filter(
+        (attempt) =>
+          attempt.ownerId === input.ownerId &&
+          attempt.createdAt.getTime() >= now.getTime() - 60 * 60 * 1000,
+      ).length;
+      this.attempts.push({ ownerId: input.ownerId, createdAt: now });
+      const listingForCheck = {
+        ...toRequiredFieldSource(proposal, {
+          publisherDeclarationAccepted: true,
+          termsAccepted: true,
+          guidedPhotoLabels: readyMedia
+            .map((asset) => asset.guidedLabel)
+            .filter(Boolean) as string[],
+        }),
+        id: current.id,
+        ownerId: current.ownerId,
+        version: current.version,
+        status: current.status,
+      };
+      const mediaForCheck = readyMedia.map((asset) => ({
+        id: asset.id,
+        ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+        width: asset.width,
+        height: asset.height,
+        bytes: asset.bytes,
+      }));
+      const preliminaryCheck = await input.checkProvider.run({
+        listing: listingForCheck,
+        media: mediaForCheck,
+        duplicateSignals: {
+          exactFingerprintMatches: 0,
+          recentSubmissionAttemptsLastHour: priorAttempts,
+        },
+      });
+      let exactFingerprintMatches = 0;
+      let previousFingerprint: ListingFingerprintParts | undefined;
+      let proposedFingerprint: ListingFingerprintParts | undefined;
+      if (preliminaryCheck.decision !== 'changes_required') {
+        const fingerprint = fingerprintForListing(proposal, now, input.fingerprintPepper);
+        proposedFingerprint = fingerprint;
+        exactFingerprintMatches = this.fingerprints.filter(
+          (storedFingerprint) =>
+            storedFingerprint.listingId !== current.id &&
+            storedFingerprint.normalizedAddressHash === fingerprint.normalizedAddressHash &&
+            storedFingerprint.contentFingerprintHash === fingerprint.contentFingerprintHash &&
+            storedFingerprint.unitFingerprintHash === fingerprint.unitFingerprintHash,
+        ).length;
+        if (exactFingerprintMatches === 0) {
+          const existingIndex = this.fingerprints.findIndex(
+            (storedFingerprint) => storedFingerprint.listingId === current.id,
+          );
+          if (existingIndex >= 0) {
+            previousFingerprint = this.fingerprints[existingIndex];
+            this.fingerprints[existingIndex] = fingerprint;
+          } else {
+            this.fingerprints.push(fingerprint);
+          }
+        }
+      }
+      const check =
+        preliminaryCheck.decision === 'changes_required'
+          ? preliminaryCheck
+          : await input.checkProvider.run({
+              listing: listingForCheck,
+              media: mediaForCheck,
+              duplicateSignals: {
+                exactFingerprintMatches,
+                recentSubmissionAttemptsLastHour: priorAttempts,
+              },
+            });
+      const revisionId = opaqueId();
+      const checkRunId = opaqueId();
+      this.checks.set(checkRunId, {
+        id: checkRunId,
+        runId: checkRunId,
+        propertyId: current.id,
+        triggeredBy: input.ownerId,
+        trigger: 'edit',
+        revisionId,
+        result: check.decision,
+        reasonCodes: check.reasonCodes,
+        messages: check.messages,
+        createdAt: now,
+      });
+      const revision: StoredPendingListingRevision = {
+        id: revisionId,
+        status:
+          check.decision === 'passed_publish'
+            ? 'automated_check'
+            : check.decision === 'manual_review'
+              ? 'manual_review'
+              : 'changes_required',
+        draft: input.draft,
+        category: input.category,
+        baseVersion: current.version,
+        revisionVersion: 1,
+        changedFields: input.changedFields,
+        automatedCheckRunId: checkRunId,
+        checkResult: check.decision,
+        reasonCodes: check.reasonCodes,
+        messages: check.messages,
+        ...(proposedFingerprint ? { proposedFingerprint } : {}),
+        ...(previousFingerprint ? { previousFingerprint } : {}),
+        submittedAt: now,
+        updatedAt: now,
+      };
+      const applied = check.decision === 'passed_publish';
+      const updated = applied
+        ? {
+            ...current,
+            category: input.category,
+            draft: input.draft,
+            version: current.version + 1,
+            latestAutomatedCheckRunId: checkRunId,
+            updatedAt: now,
+          }
+        : {
+            ...current,
+            pendingRevision: revision,
+            latestAutomatedCheckRunId: checkRunId,
+            version: current.version + 1,
+            updatedAt: now,
+          };
+      this.listings.set(current.id, updated);
+      this.audits.push({
+        id: opaqueId(),
+        propertyId: current.id,
+        actorId: input.ownerId,
+        action: applied ? 'edit_revision_applied' : 'edit_revision_created',
+        fromStatus: 'live',
+        toStatus: applied ? 'live' : revision.status,
+        version: updated.version,
+        reasonCodes: check.reasonCodes,
+        ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+        createdAt: now,
+      });
+      stored = {
+        ok: true,
+        status: 200,
+        listing: updated,
+        data: editResult({
+          listing: updated,
+          classification: 'material',
+          changedFields: input.changedFields,
+          ...(applied ? {} : { pendingRevision: revision }),
+          checkRunId,
+          reasonCodes: check.reasonCodes,
+          messages: applied
+            ? ['Material edit passed automated checks and is now live.']
+            : check.messages,
+        }),
+      };
+    }
+
+    this.edits.set(input.idempotencyKey, {
+      ownerId: input.ownerId,
+      listingId: input.listingId,
+      requestFingerprint: input.requestFingerprint,
+      status: 'stored',
+      result: stored,
+    });
+    return { ok: true, stored };
+  }
+
+  async cancelPendingListingRevision(
+    input: Parameters<ListingRepository['cancelPendingListingRevision']>[0],
+  ) {
+    const current = this.listings.get(input.listingId);
+    if (!current || current.ownerId !== input.ownerId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    if (!current.pendingRevision || current.pendingRevision.status !== 'manual_review') {
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: current.pendingRevision?.status ?? current.status,
+      };
+    }
+    if (current.version !== input.expectedVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+    const now = new Date();
+    const { pendingRevision, ...withoutPending } = current;
+    this.restorePreviousFingerprint(pendingRevision);
+    const updated = { ...withoutPending, version: current.version + 1, updatedAt: now };
+    this.listings.set(current.id, updated);
+    this.audits.push({
+      id: opaqueId(),
+      propertyId: current.id,
+      actorId: input.ownerId,
+      action: 'edit_revision_cancelled',
+      fromStatus: 'manual_review',
+      toStatus: 'live',
+      version: updated.version,
+      reasonCodes: [],
+      ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+      createdAt: now,
     });
     return { ok: true as const, listing: updated };
   }
@@ -396,8 +735,11 @@ export class InMemoryListingRepository implements ListingRepository {
     const sorted = [...this.listings.values()]
       .filter(
         (listing) =>
-          listing.status === 'manual_review' &&
-          (!input.category || listing.category === input.category) &&
+          (listing.status === 'manual_review' ||
+            listing.pendingRevision?.status === 'manual_review') &&
+          (!input.category ||
+            listing.category === input.category ||
+            listing.pendingRevision?.category === input.category) &&
           (!reasonListingIds || reasonListingIds.has(listing.id)),
       )
       .sort((a, b) => compareForReviewQueue(a, b, input.order));
@@ -456,12 +798,12 @@ export class InMemoryListingRepository implements ListingRepository {
     let stored: ListingReviewDecisionStoredResult;
     if (!current) {
       stored = { ok: false, status: 404, code: 'NOT_FOUND', message: 'Listing was not found' };
-    } else if (current.status !== 'manual_review') {
+    } else if (current.status !== 'manual_review' && current.pendingRevision?.status !== 'manual_review') {
       stored = {
         ok: false,
         status: 409,
         code: 'STATE_CONFLICT',
-        message: 'Only listings awaiting manual review can receive moderation decisions',
+        message: 'Only listings or revisions awaiting manual review can receive moderation decisions',
         details: { currentStatus: current.status },
       };
     } else if (current.version !== input.expectedVersion) {
@@ -475,19 +817,55 @@ export class InMemoryListingRepository implements ListingRepository {
     } else {
       const now = new Date();
       const toStatus = statusForDecision(input.decision);
-      const updated = {
-        ...current,
-        status: toStatus,
-        version: current.version + 1,
-        ...(toStatus === 'live' ? { liveAt: now } : {}),
-        updatedAt: now,
-      };
+      const isMaterialEditReview = current.status === 'live' && current.pendingRevision;
+      if (isMaterialEditReview) {
+        if (input.decision === 'approve') {
+          this.applyApprovedFingerprint(current.pendingRevision!);
+        } else {
+          this.restorePreviousFingerprint(current.pendingRevision!);
+        }
+      }
+      const nextPendingRevision =
+        isMaterialEditReview && input.decision !== 'approve'
+          ? {
+              ...current.pendingRevision!,
+              status: toStatus === 'changes_required' ? 'changes_required' as const : 'rejected' as const,
+              revisionVersion: current.pendingRevision!.revisionVersion + 1,
+              updatedAt: now,
+            }
+          : undefined;
+      const updated = isMaterialEditReview
+        ? input.decision === 'approve'
+          ? withoutPendingRevision({
+              ...current,
+              category: current.pendingRevision!.category,
+              draft: current.pendingRevision!.draft,
+              status: 'live' as const,
+              version: current.version + 1,
+              liveAt: current.liveAt ?? now,
+              updatedAt: now,
+            })
+          : {
+              ...current,
+              pendingRevision: nextPendingRevision!,
+              status: 'live' as const,
+              version: current.version + 1,
+              liveAt: current.liveAt ?? now,
+              updatedAt: now,
+            }
+        : {
+            ...current,
+            status: toStatus,
+            version: current.version + 1,
+            ...(toStatus === 'live' ? { liveAt: now } : {}),
+            updatedAt: now,
+          };
       const decision: StoredReviewDecision = {
         id: opaqueId(),
         targetId: current.id,
         reviewerId: input.actorId,
         decision: input.decision,
-        fromStatus: current.status,
+        fromStatus: isMaterialEditReview ? 'manual_review' : current.status,
         toStatus,
         reasonCode: input.reasonCode,
         ...(input.note ? { note: input.note } : {}),
@@ -501,8 +879,10 @@ export class InMemoryListingRepository implements ListingRepository {
         id: opaqueId(),
         propertyId: current.id,
         actorId: input.actorId,
-        action: 'moderation_decision_applied',
-        fromStatus: current.status,
+        action: isMaterialEditReview && input.decision === 'approve'
+          ? 'edit_revision_applied'
+          : 'moderation_decision_applied',
+        fromStatus: isMaterialEditReview ? 'manual_review' : current.status,
         toStatus,
         version: updated.version,
         reasonCodes: [input.reasonCode],
@@ -590,6 +970,43 @@ export class InMemoryListingRepository implements ListingRepository {
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
     };
   }
+
+  private restorePreviousFingerprint(revision: StoredPendingListingRevision) {
+    if (!revision.previousFingerprint) return;
+    const existingIndex = this.fingerprints.findIndex(
+      (storedFingerprint) => storedFingerprint.listingId === revision.previousFingerprint!.listingId,
+    );
+    if (existingIndex >= 0) {
+      this.fingerprints[existingIndex] = revision.previousFingerprint;
+    } else {
+      this.fingerprints.push(revision.previousFingerprint);
+    }
+  }
+
+  private applyApprovedFingerprint(revision: StoredPendingListingRevision) {
+    if (!revision.proposedFingerprint) return;
+    const duplicateIndex = this.fingerprints.findIndex(
+      (storedFingerprint) =>
+        storedFingerprint.listingId !== revision.proposedFingerprint!.listingId &&
+        storedFingerprint.normalizedAddressHash ===
+          revision.proposedFingerprint!.normalizedAddressHash &&
+        storedFingerprint.contentFingerprintHash ===
+          revision.proposedFingerprint!.contentFingerprintHash &&
+        storedFingerprint.unitFingerprintHash === revision.proposedFingerprint!.unitFingerprintHash,
+    );
+    const currentIndex = this.fingerprints.findIndex(
+      (storedFingerprint) => storedFingerprint.listingId === revision.proposedFingerprint!.listingId,
+    );
+    if (duplicateIndex >= 0) {
+      if (currentIndex >= 0) this.fingerprints.splice(currentIndex, 1);
+      return;
+    }
+    if (currentIndex >= 0) {
+      this.fingerprints[currentIndex] = revision.proposedFingerprint;
+    } else {
+      this.fingerprints.push(revision.proposedFingerprint);
+    }
+  }
 }
 
 const statusForDecision = (decision: AdminListingReviewDecision): ListingState => {
@@ -598,20 +1015,63 @@ const statusForDecision = (decision: AdminListingReviewDecision): ListingState =
   return 'rejected';
 };
 
+const editResult = (input: {
+  listing: StoredListing;
+  classification: ListingEditSubmitResult['classification'];
+  changedFields: ListingEditSubmitResult['changedFields'];
+  pendingRevision?: StoredPendingListingRevision;
+  checkRunId?: string;
+  reasonCodes?: ListingEditSubmitResult['reasonCodes'];
+  messages: string[];
+}): ListingEditSubmitResult => ({
+  listingId: input.listing.id,
+  classification: input.classification,
+  status: input.listing.status,
+  version: input.listing.version,
+  manualReviewRequired: input.pendingRevision?.status === 'manual_review',
+  changedFields: input.changedFields,
+  ...(input.pendingRevision
+    ? {
+        pendingRevision: {
+          id: input.pendingRevision.id,
+          status: input.pendingRevision.status,
+          baseVersion: input.pendingRevision.baseVersion,
+          revisionVersion: input.pendingRevision.revisionVersion,
+          changedFields: input.pendingRevision.changedFields,
+          manualReviewRequired: input.pendingRevision.status === 'manual_review',
+          reasonCodes: input.pendingRevision.reasonCodes,
+          messages: input.pendingRevision.messages,
+          submittedAt: input.pendingRevision.submittedAt.toISOString(),
+          updatedAt: input.pendingRevision.updatedAt.toISOString(),
+        },
+      }
+    : {}),
+  reasonCodes: input.reasonCodes ?? [],
+  messages: input.messages,
+  ...(input.checkRunId ? { checkRunId: input.checkRunId } : {}),
+  updatedAt: input.listing.updatedAt.toISOString(),
+});
+
+const withoutPendingRevision = (listing: StoredListing): StoredListing => {
+  const { pendingRevision, ...rest } = listing;
+  void pendingRevision;
+  return rest;
+};
+
 const compareForReviewQueue = (
   a: StoredListing,
   b: StoredListing,
   order: AdminListingReviewFilters['order'],
 ) => {
-  const timeA = (a.submittedAt ?? a.updatedAt).getTime();
-  const timeB = (b.submittedAt ?? b.updatedAt).getTime();
+  const timeA = reviewSubmittedAt(a).getTime();
+  const timeB = reviewSubmittedAt(b).getTime();
   const time = order === 'oldest' ? timeA - timeB : timeB - timeA;
   return time || a.id.localeCompare(b.id) * (order === 'oldest' ? 1 : -1);
 };
 
 const encodeReviewCursor = (listing: StoredListing) =>
   Buffer.from(
-    JSON.stringify({ submittedAt: (listing.submittedAt ?? listing.updatedAt).toISOString(), id: listing.id }),
+    JSON.stringify({ submittedAt: reviewSubmittedAt(listing).toISOString(), id: listing.id }),
     'utf8',
   ).toString('base64url');
 
@@ -640,12 +1100,17 @@ const isAfterReviewCursor = (
   cursor: { submittedAt: string; id: string },
   order: AdminListingReviewFilters['order'],
 ) => {
-  const value = (listing.submittedAt ?? listing.updatedAt).toISOString();
+  const value = reviewSubmittedAt(listing).toISOString();
   if (order === 'oldest') {
     return value > cursor.submittedAt || (value === cursor.submittedAt && listing.id > cursor.id);
   }
   return value < cursor.submittedAt || (value === cursor.submittedAt && listing.id < cursor.id);
 };
+
+const reviewSubmittedAt = (listing: StoredListing) =>
+  listing.pendingRevision?.status === 'manual_review'
+    ? listing.pendingRevision.submittedAt
+    : (listing.submittedAt ?? listing.updatedAt);
 
 const toRequiredFieldSource = (
   listing: StoredListing,

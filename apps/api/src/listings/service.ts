@@ -3,22 +3,27 @@ import type { Environment } from '@rental/config';
 import {
   getMissingListingRequiredFields,
   type AutomatedListingCheckProvider,
+  type ListingEditSubmitRequest,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
   type ListingRequiredFieldSource,
   type OwnerListingDto,
+  type OwnerPendingListingRevisionDto,
   type PublisherDeclarationAcceptanceRequest,
   type PublisherRole,
 } from '@rental/contracts';
 import { hashSensitiveValue } from '../auth/hash.js';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
+import type { MediaRepository } from '../media/repository.js';
 import { DeterministicAutomatedListingCheckProvider } from './automatedChecks.js';
 import type { ListingDraftData, ListingRepository, StoredListing } from './repository.js';
+import { classifyListingEdit } from './editClassification.js';
 
 export class ListingService {
   constructor(
     private readonly repository: ListingRepository,
+    private readonly media: MediaRepository,
     private readonly env: Environment,
     private readonly checkProvider: AutomatedListingCheckProvider =
       new DeterministicAutomatedListingCheckProvider(),
@@ -57,6 +62,12 @@ export class ListingService {
 
   async getOwned(user: AuthenticatedUser, listingId: string) {
     return toOwnerListingDto(await this.getOwnedListing(user, listingId));
+  }
+
+  async getEditableState(user: AuthenticatedUser, listingId: string) {
+    const listing = await this.getOwnedListing(user, listingId);
+    const mediaOrderVersion = await this.media.getListingOrderVersion(listing.id, user.id);
+    return { listing: toOwnerListingDto(listing), mediaOrderVersion };
   }
 
   async updateDraft(user: AuthenticatedUser, listingId: string, input: ListingDraftUpdateRequest) {
@@ -157,6 +168,100 @@ export class ListingService {
     return persisted.stored.data;
   }
 
+  async submitEdit(
+    user: AuthenticatedUser,
+    listingId: string,
+    input: ListingEditSubmitRequest,
+    idempotencyKey?: string,
+    requestContext: { correlationId?: string } = {},
+  ) {
+    if (!idempotencyKey) {
+      throw new AppError(400, 'VALIDATION_FAILED', 'Idempotency-Key is required');
+    }
+    const current = await this.getOwnedListing(user, listingId);
+    if (current.status !== 'live') {
+      throw new AppError(409, 'STATE_CONFLICT', 'Only live listings can use safe edit review', {
+        currentStatus: current.status,
+      });
+    }
+    const proposedCategory = input.category ?? current.category;
+    const proposedDraft = mergeDraftData(current.draft, input.patch);
+    const classification = classifyListingEdit(
+      { ...current.draft, category: current.category },
+      { ...proposedDraft, category: proposedCategory },
+    );
+    if (classification.classification === 'prohibited') {
+      throw new AppError(400, 'VALIDATION_FAILED', 'This listing edit is not supported', {
+        changedFields: classification.changedFields,
+      });
+    }
+
+    const persisted = await this.repository.submitListingEdit({
+      ownerId: user.id,
+      listingId,
+      idempotencyKey,
+      requestFingerprint: editRequestFingerprint({
+        ownerId: user.id,
+        listingId,
+        body: input,
+      }),
+      expectedVersion: input.expectedVersion,
+      ...(input.expectedMediaOrderVersion !== undefined
+        ? { expectedMediaOrderVersion: input.expectedMediaOrderVersion }
+        : {}),
+      draft: proposedDraft,
+      category: proposedCategory,
+      classification: classification.classification,
+      changedFields: classification.changedFields,
+      checkProvider: this.checkProvider,
+      fingerprintPepper:
+        this.env.LISTING_FINGERPRINT_PEPPER ??
+        this.env.PHONE_HASH_PEPPER ??
+        'test-listing-fingerprint-pepper',
+      ...(requestContext.correlationId ? { correlationId: requestContext.correlationId } : {}),
+    });
+    if (!persisted.ok) {
+      if (persisted.reason === 'idempotency_conflict') {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency-Key was already used for a different listing edit request',
+        );
+      }
+      throw new AppError(
+        409,
+        'REQUEST_IN_PROGRESS',
+        'An identical listing edit request is still in progress; retry with the same Idempotency-Key',
+      );
+    }
+    if (!persisted.stored.ok) {
+      throw new AppError(
+        persisted.stored.status,
+        persisted.stored.code,
+        persisted.stored.message,
+        persisted.stored.details,
+      );
+    }
+    return persisted.stored.data;
+  }
+
+  async cancelPendingEdit(
+    user: AuthenticatedUser,
+    listingId: string,
+    input: { expectedVersion: number },
+    correlationId?: string,
+  ) {
+    const current = await this.getOwnedListing(user, listingId);
+    const result = await this.repository.cancelPendingListingRevision({
+      ownerId: user.id,
+      listingId: current.id,
+      expectedVersion: input.expectedVersion,
+      ...(correlationId ? { correlationId } : {}),
+    });
+    if (!result.ok) throw updateFailureToError(result, input.expectedVersion);
+    return toOwnerListingDto(result.listing);
+  }
+
   private async getOwnedListing(user: AuthenticatedUser, listingId: string) {
     const listing = await this.repository.findListingById(listingId);
     if (!listing || listing.ownerId !== user.id) {
@@ -175,8 +280,26 @@ export const toOwnerListingDto = (listing: StoredListing): OwnerListingDto => ({
   draft: listing.draft,
   missingRequiredFields: getMissingListingRequiredFields(toRequiredFieldSource(listing)),
   version: listing.version,
+  ...(listing.pendingRevision
+    ? { pendingRevision: toOwnerPendingRevisionDto(listing.pendingRevision) }
+    : {}),
   createdAt: listing.createdAt.toISOString(),
   updatedAt: listing.updatedAt.toISOString(),
+});
+
+export const toOwnerPendingRevisionDto = (
+  revision: NonNullable<StoredListing['pendingRevision']>,
+): OwnerPendingListingRevisionDto => ({
+  id: revision.id,
+  status: revision.status,
+  baseVersion: revision.baseVersion,
+  revisionVersion: revision.revisionVersion,
+  changedFields: revision.changedFields,
+  manualReviewRequired: revision.status === 'manual_review',
+  reasonCodes: revision.reasonCodes,
+  messages: revision.messages,
+  submittedAt: revision.submittedAt.toISOString(),
+  updatedAt: revision.updatedAt.toISOString(),
 });
 
 const publisherRoleFromActiveRole = (user: AuthenticatedUser): PublisherRole => {
@@ -280,6 +403,22 @@ const submissionRequestFingerprint = (input: {
       stableJson({
         method: 'POST',
         path: `/listings/${input.listingId}/submit`,
+        ownerId: input.ownerId,
+        body: input.body,
+      }),
+    )
+    .digest('hex');
+
+const editRequestFingerprint = (input: {
+  ownerId: string;
+  listingId: string;
+  body: ListingEditSubmitRequest;
+}) =>
+  createHash('sha256')
+    .update(
+      stableJson({
+        method: 'POST',
+        path: `/listings/${input.listingId}/edit`,
         ownerId: input.ownerId,
         body: input.body,
       }),

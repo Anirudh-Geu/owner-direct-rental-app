@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { Locale, SelfSelectableRole, UserDto } from '@rental/contracts';
+import type { Locale, OwnerListingDto, SelfSelectableRole, UserDto } from '@rental/contracts';
 import { createSession, recordAgeDeclaration, recordConsent, requestAccountDeletion, switchRole, type DeviceInfo, type SessionEnvelope } from '../src/auth/api';
 import { loadDeviceInfo } from '../src/auth/deviceIdentity';
 import { FirebasePhoneOtpProvider } from '../src/auth/phoneOtpProvider';
 import { clearSession, loadSession, saveSession } from '../src/auth/sessionStore';
 import { translations } from '../src/i18n';
+import { listMyListings } from '../src/listings/listingApi';
 import { theme } from '../src/theme';
 
 const roles: SelfSelectableRole[] = ['seeker', 'owner', 'pg_manager'];
@@ -27,6 +28,7 @@ export default function Home() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [device, setDevice] = useState<DeviceInfo | null>(null);
+  const [ownerListings, setOwnerListings] = useState<OwnerListingDto[]>([]);
 
   useEffect(() => {
     Promise.all([
@@ -50,6 +52,11 @@ export default function Home() {
           });
           setLocale(stored.user.language);
           setRole(stored.user.activeRole);
+          if (stored.user.activeRole === 'owner' || stored.user.activeRole === 'pg_manager') {
+            void listMyListings(stored.identityToken)
+              .then(setOwnerListings)
+              .catch(() => setOwnerListings([]));
+          }
         }
       })
       .finally(() => setLoading(false));
@@ -108,6 +115,11 @@ export default function Home() {
       setRole(nextRole);
       setSession(next);
       await saveSession(identityToken, updated.user);
+      if (nextRole === 'owner' || nextRole === 'pg_manager') {
+        setOwnerListings(await listMyListings(identityToken));
+      } else {
+        setOwnerListings([]);
+      }
     });
 
   const deleteAccount = () =>
@@ -130,7 +142,7 @@ export default function Home() {
     return <AgeDeclaration text={text} busy={busy} message={message} error={error} onAccept={acceptAge} onDelete={deleteAccount} onSignOut={signOut} />;
   }
   if (session) {
-    return <Settings text={text} user={session.user} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} onCreateListing={() => router.push('/listing-wizard' as never)} />;
+    return <Settings text={text} user={session.user} listings={ownerListings} busy={busy} message={message} error={error} onRole={changeRole} onDelete={deleteAccount} onSignOut={signOut} onCreateListing={() => router.push('/listing-wizard' as never)} />;
   }
 
   return (
@@ -203,6 +215,7 @@ function AgeDeclaration({
 function Settings({
   text,
   user,
+  listings,
   busy,
   message,
   error,
@@ -213,6 +226,7 @@ function Settings({
 }: {
   text: OnboardingText;
   user: UserDto;
+  listings: OwnerListingDto[];
   busy: boolean;
   message: string;
   error: string;
@@ -233,6 +247,7 @@ function Settings({
       <Info label={text.phoneVerified} value={user.phoneVerified ? text.yes : text.no} />
       <Info label={text.activeRole} value={roleLabel(text, user.activeRole)} />
       <Info label={text.marketingConsent} value={text.off} />
+      {canPost && <OwnerEditStatus text={text} listings={listings} />}
       <View style={styles.row}>
         {roles.map((item) => (
           <Pressable key={item} accessibilityRole="button" onPress={() => onRole(item)} style={[styles.choice, item === user.activeRole && styles.choiceSelected]}>
@@ -246,6 +261,19 @@ function Settings({
       <Feedback message={message} error={error} />
     </ScrollView>
   );
+}
+
+function OwnerEditStatus({ text, listings }: { text: OnboardingText; listings: OwnerListingDto[] }) {
+  const pending = listings.find((listing) => listing.pendingRevision);
+  if (!pending?.pendingRevision) return null;
+  const revision = pending.pendingRevision;
+  const message =
+    revision.status === 'manual_review'
+      ? text.editPendingReview
+      : revision.status === 'changes_required'
+        ? text.editChangesRequired
+        : text.editRejected;
+  return <Info label={text.listingEditStatus} value={message} />;
 }
 
 function Field({

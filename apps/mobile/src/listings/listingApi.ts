@@ -3,6 +3,9 @@ import {
   type CompleteListingPhotoUploadRequest,
   type GuidedPhotoLabel,
   type ListingCategory,
+  type ListingEditableStateResponse,
+  type ListingEditSubmitRequest,
+  type ListingEditSubmitResult,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
   type ListingMediaListResponse,
@@ -64,6 +67,12 @@ export const getListingDraft = (token: string, listingId: string) =>
     token,
   }).then((data) => data.listing);
 
+export const getListingEditableState = (token: string, listingId: string) =>
+  apiFetch<ListingEditableStateResponse>(`/listings/${encodeURIComponent(listingId)}/edit-state`, {
+    method: 'GET',
+    token,
+  });
+
 export const updateListingDraft = (
   token: string,
   listingId: string,
@@ -74,6 +83,28 @@ export const updateListingDraft = (
     token,
     body: JSON.stringify(input),
   }).then((data) => data.listing);
+
+export const submitListingEdit = (
+  token: string,
+  listingId: string,
+  idempotencyKey: string,
+  input: ListingEditSubmitRequest,
+) =>
+  apiFetch<{ edit: ListingEditSubmitResult }>(`/listings/${encodeURIComponent(listingId)}/edit`, {
+    method: 'POST',
+    token,
+    idempotencyKey,
+    body: JSON.stringify(input),
+  }).then((data) => data.edit);
+
+export const getPendingListingRevision = (token: string, listingId: string) =>
+  apiFetch<{ pendingRevision: OwnerListingDto['pendingRevision'] | null }>(
+    `/listings/${encodeURIComponent(listingId)}/revisions/pending`,
+    {
+      method: 'GET',
+      token,
+    },
+  ).then((data) => data.pendingRevision);
 
 export const getListingRequirements = (token: string, category: ListingCategory) =>
   apiFetch<ListingRequirementsResponse>(`/listing-requirements/${category}`, {
