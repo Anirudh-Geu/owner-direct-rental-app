@@ -57,6 +57,7 @@ const createMongoEditTestApp = (
       provider,
     ),
     media: mediaRepository,
+    listings: listingRepository,
   };
 };
 
@@ -182,6 +183,37 @@ const createLiveListing = async (
   };
 };
 
+const decideMaterialRevision = async (
+  context: ReturnType<typeof createMongoEditTestApp>,
+  listingId: string,
+  expectedVersion: number,
+  decision: 'approve' | 'request_changes' | 'reject',
+  key: string,
+) => {
+  const reasonCode = decision === 'approve' ? 'meets_policy' : 'missing_or_unclear_information';
+  const result = await context.listings.decideListingReview({
+    actorId: 'mongo-edit-admin',
+    listingId,
+    idempotencyKey: key,
+    requestFingerprint: `${key}:${decision}:${expectedVersion}`,
+    decision,
+    reasonCode,
+    expectedVersion,
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(`Unexpected decision persistence result: ${result.reason}`);
+  expect(result.stored.ok).toBe(true);
+  if (!result.stored.ok) throw new Error(result.stored.message);
+  return result.stored;
+};
+
+const fingerprintGuardFor = async (listingId: string) =>
+  getListingModels().ListingFingerprintGuard.findOne({ listingId }).lean<{
+    normalizedAddressHash: string;
+    contentFingerprintHash: string;
+    unitFingerprintHash: string;
+  } | null>();
+
 beforeAll(async () => {
   const binaryCacheDir = join(process.cwd(), '.tmp', 'mongodb-binaries');
   await mkdir(binaryCacheDir, { recursive: true });
@@ -259,6 +291,233 @@ describe('Phase 3F Mongo-backed material edit duplicate checks', () => {
     expect(edited.body.data.edit.pendingRevision).toMatchObject({ status: 'manual_review' });
     expect(edited.body.data.edit.reasonCodes).toContain('duplicate_listing_signal');
     expect(check?.evidence?.exactFingerprintMatches).toBe(1);
+  });
+
+  it('approval of a duplicate-signaled revision removes the stale old live fingerprint guard', async () => {
+    const context = createMongoEditTestApp();
+    const first = await createLiveListing(
+      context,
+      token('938'),
+      completeDraft('Approved twin flat', 'Approved twin private line'),
+    );
+    const second = await createLiveListing(
+      context,
+      token('939'),
+      completeDraft('Old second flat', 'Old second private line'),
+    );
+    const oldSecondGuard = await fingerprintGuardFor(second.listingId);
+
+    const edited = await request(context.app)
+      .post(`/api/v1/listings/${second.listingId}/edit`)
+      .set('Authorization', token('939'))
+      .set('Idempotency-Key', 'mongo-edit-duplicate-approve-939')
+      .send({
+        expectedVersion: second.version,
+        patch: {
+          title: 'Approved twin flat',
+          location: { address: { addressLine1: 'Approved twin private line' } },
+        },
+      });
+    await decideMaterialRevision(
+      context,
+      second.listingId,
+      edited.body.data.edit.version,
+      'approve',
+      'mongo-edit-approve-duplicate-939',
+    );
+    const [approved, firstGuard, secondGuard] = await Promise.all([
+      getListingModels().Property.findById(second.listingId).lean<{
+        draft: { title?: string };
+        pendingRevision?: unknown;
+      } | null>(),
+      fingerprintGuardFor(first.listingId),
+      fingerprintGuardFor(second.listingId),
+    ]);
+    const third = await createLiveListing(
+      context,
+      token('940'),
+      completeDraft('Third unique flat', 'Third unique private line'),
+    );
+    const oldRepresentationEdit = await request(context.app)
+      .post(`/api/v1/listings/${third.listingId}/edit`)
+      .set('Authorization', token('940'))
+      .set('Idempotency-Key', 'mongo-edit-old-second-representation-940')
+      .send({
+        expectedVersion: third.version,
+        patch: {
+          title: 'Old second flat',
+          location: { address: { addressLine1: 'Old second private line' } },
+        },
+      });
+    const approvedRepresentationEdit = await request(context.app)
+      .post(`/api/v1/listings/${third.listingId}/edit`)
+      .set('Authorization', token('940'))
+      .set('Idempotency-Key', 'mongo-edit-approved-representation-940')
+      .send({
+        expectedVersion: oldRepresentationEdit.body.data.edit.version,
+        patch: {
+          title: 'Approved twin flat',
+          location: { address: { addressLine1: 'Approved twin private line' } },
+        },
+      });
+
+    expect(edited.body.data.edit.reasonCodes).toContain('duplicate_listing_signal');
+    expect(approved).toMatchObject({ draft: { title: 'Approved twin flat' } });
+    expect(approved?.pendingRevision).toBeUndefined();
+    expect(firstGuard).toBeTruthy();
+    expect(secondGuard).toBeNull();
+    expect(oldSecondGuard).toBeTruthy();
+    expect(oldRepresentationEdit.status).toBe(200);
+    expect(oldRepresentationEdit.body.data.edit.pendingRevision).toBeUndefined();
+    expect(oldRepresentationEdit.body.data.edit.reasonCodes).not.toContain(
+      'duplicate_listing_signal',
+    );
+    expect(approvedRepresentationEdit.status).toBe(200);
+    expect(approvedRepresentationEdit.body.data.edit.pendingRevision).toMatchObject({
+      status: 'manual_review',
+    });
+    expect(approvedRepresentationEdit.body.data.edit.reasonCodes).toContain(
+      'duplicate_listing_signal',
+    );
+  });
+
+  it.each([
+    ['request_changes', 'changes_required'],
+    ['reject', 'rejected'],
+  ] as const)(
+    '%s preserves the old approved representation and fingerprint guard for duplicate revisions',
+    async (decision, expectedPendingStatus) => {
+      const context = createMongoEditTestApp();
+      await createLiveListing(
+        context,
+        token(decision === 'request_changes' ? '941' : '944'),
+        completeDraft(`Nonapproval twin ${decision}`, `Nonapproval twin line ${decision}`),
+      );
+      const second = await createLiveListing(
+        context,
+        token(decision === 'request_changes' ? '942' : '945'),
+        completeDraft(`Nonapproval old ${decision}`, `Nonapproval old line ${decision}`),
+      );
+      const oldSecondGuard = await fingerprintGuardFor(second.listingId);
+
+      const edited = await request(context.app)
+        .post(`/api/v1/listings/${second.listingId}/edit`)
+        .set('Authorization', token(decision === 'request_changes' ? '942' : '945'))
+        .set('Idempotency-Key', `mongo-edit-nonapproval-${decision}`)
+        .send({
+          expectedVersion: second.version,
+          patch: {
+            title: `Nonapproval twin ${decision}`,
+            location: { address: { addressLine1: `Nonapproval twin line ${decision}` } },
+          },
+        });
+      await decideMaterialRevision(
+        context,
+        second.listingId,
+        edited.body.data.edit.version,
+        decision,
+        `mongo-edit-decision-nonapproval-${decision}`,
+      );
+      const afterDecision = await getListingModels().Property.findById(second.listingId).lean<{
+        draft: { title?: string };
+        pendingRevision?: { status?: string };
+      } | null>();
+      const secondGuard = await fingerprintGuardFor(second.listingId);
+      const third = await createLiveListing(
+        context,
+        token(decision === 'request_changes' ? '943' : '946'),
+        completeDraft(`Nonapproval third ${decision}`, `Nonapproval third line ${decision}`),
+      );
+      const oldRepresentationEdit = await request(context.app)
+        .post(`/api/v1/listings/${third.listingId}/edit`)
+        .set('Authorization', token(decision === 'request_changes' ? '943' : '946'))
+        .set('Idempotency-Key', `mongo-edit-nonapproval-old-${decision}`)
+        .send({
+          expectedVersion: third.version,
+          patch: {
+            title: `Nonapproval old ${decision}`,
+            location: { address: { addressLine1: `Nonapproval old line ${decision}` } },
+          },
+        });
+
+      expect(edited.body.data.edit.reasonCodes).toContain('duplicate_listing_signal');
+      expect(afterDecision).toMatchObject({
+        draft: { title: `Nonapproval old ${decision}` },
+        pendingRevision: { status: expectedPendingStatus },
+      });
+      expect(secondGuard).toMatchObject({
+        normalizedAddressHash: oldSecondGuard?.normalizedAddressHash,
+        contentFingerprintHash: oldSecondGuard?.contentFingerprintHash,
+        unitFingerprintHash: oldSecondGuard?.unitFingerprintHash,
+      });
+      expect(oldRepresentationEdit.status).toBe(200);
+      expect(oldRepresentationEdit.body.data.edit.pendingRevision).toMatchObject({
+        status: 'manual_review',
+      });
+      expect(oldRepresentationEdit.body.data.edit.reasonCodes).toContain(
+        'duplicate_listing_signal',
+      );
+    },
+  );
+
+  it('concurrent approval and owner edit cannot leave stale fingerprint guard state', async () => {
+    const context = createMongoEditTestApp();
+    const first = await createLiveListing(
+      context,
+      token('947'),
+      completeDraft('Concurrent twin flat', 'Concurrent twin private line'),
+    );
+    const second = await createLiveListing(
+      context,
+      token('948'),
+      completeDraft('Concurrent old flat', 'Concurrent old private line'),
+    );
+    const edited = await request(context.app)
+      .post(`/api/v1/listings/${second.listingId}/edit`)
+      .set('Authorization', token('948'))
+      .set('Idempotency-Key', 'mongo-edit-concurrent-duplicate-948')
+      .send({
+        expectedVersion: second.version,
+        patch: {
+          title: 'Concurrent twin flat',
+          location: { address: { addressLine1: 'Concurrent twin private line' } },
+        },
+      });
+
+    const [approval, ownerEdit] = await Promise.all([
+      decideMaterialRevision(
+        context,
+        second.listingId,
+        edited.body.data.edit.version,
+        'approve',
+        'mongo-edit-concurrent-approve-948',
+      ),
+      request(context.app)
+        .post(`/api/v1/listings/${second.listingId}/edit`)
+        .set('Authorization', token('948'))
+        .set('Idempotency-Key', 'mongo-edit-concurrent-owner-948')
+        .send({
+          expectedVersion: edited.body.data.edit.version,
+          patch: { description: 'Owner edit racing approval' },
+        }),
+    ]);
+    const [listing, firstGuard, secondGuard] = await Promise.all([
+      getListingModels().Property.findById(second.listingId).lean<{
+        draft: { title?: string };
+        version: number;
+        pendingRevision?: unknown;
+      } | null>(),
+      fingerprintGuardFor(first.listingId),
+      fingerprintGuardFor(second.listingId),
+    ]);
+
+    expect(approval.ok).toBe(true);
+    expect(ownerEdit.status).toBe(409);
+    expect(['STATE_CONFLICT', 'VERSION_CONFLICT']).toContain(ownerEdit.body.error.code);
+    expect(listing).toMatchObject({ draft: { title: 'Concurrent twin flat' } });
+    expect(listing?.pendingRevision).toBeUndefined();
+    expect(firstGuard).toBeTruthy();
+    expect(secondGuard).toBeNull();
   });
 
   it('does not count the current listing fingerprint as its own duplicate', async () => {

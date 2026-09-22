@@ -31,6 +31,7 @@ export interface StoredPendingListingRevision {
   checkResult?: AutomatedListingCheckDecision;
   reasonCodes: AutomatedListingCheckReasonCode[];
   messages: string[];
+  proposedFingerprint?: ListingFingerprintInput;
   previousFingerprint?: ListingFingerprintInput;
   submittedAt: Date;
   updatedAt: Date;

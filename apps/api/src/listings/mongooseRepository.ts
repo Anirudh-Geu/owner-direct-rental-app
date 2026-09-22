@@ -77,6 +77,15 @@ interface PendingListingRevisionDocument {
   checkResult?: 'passed_publish' | 'manual_review' | 'changes_required';
   reasonCodes: string[];
   messages: string[];
+  proposedFingerprint?: {
+    listingId: string;
+    ownerId: string;
+    category: ListingCategory;
+    normalizedAddressHash: string;
+    contentFingerprintHash: string;
+    unitFingerprintHash: string;
+    createdAt: Date;
+  };
   previousFingerprint?: {
     listingId: string;
     ownerId: string;
@@ -324,6 +333,7 @@ const pendingRevisionSchema = new Schema<PendingListingRevisionDocument>(
     checkResult: { type: String, enum: ['passed_publish', 'manual_review', 'changes_required'] },
     reasonCodes: { type: [String], default: [] },
     messages: { type: [String], default: [] },
+    proposedFingerprint: { type: Schema.Types.Mixed },
     previousFingerprint: { type: Schema.Types.Mixed },
     submittedAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
@@ -927,13 +937,18 @@ export class MongooseListingRepository implements ListingRepository {
             recentSubmissionAttemptsLastHour: priorAttempts,
           },
         });
+        const proposedFingerprint = fingerprintForListing(
+          proposedListing,
+          now,
+          input.fingerprintPepper,
+        );
         const duplicateSignals: ListingDuplicateSignals & {
           previousFingerprint?: ReturnType<typeof fingerprintForListing>;
         } =
           preliminaryCheck.decision === 'changes_required'
             ? { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: priorAttempts }
             : await this.updateListingFingerprintForMaterialEdit(
-                fingerprintForListing(proposedListing, now, input.fingerprintPepper),
+                proposedFingerprint,
                 session,
               );
         const check =
@@ -997,6 +1012,7 @@ export class MongooseListingRepository implements ListingRepository {
           checkResult: check.decision,
           reasonCodes: check.reasonCodes,
           messages: check.messages,
+          proposedFingerprint,
           ...(duplicateSignals.previousFingerprint
             ? { previousFingerprint: duplicateSignals.previousFingerprint }
             : {}),
@@ -1741,8 +1757,12 @@ export class MongooseListingRepository implements ListingRepository {
             details: { receivedVersion: input.expectedVersion },
           };
         } else {
-          if (isMaterialEditReview && input.decision !== 'approve') {
-            await this.restorePreviousListingFingerprint(current.pendingRevision!, session);
+          if (isMaterialEditReview) {
+            if (input.decision === 'approve') {
+              await this.applyApprovedListingFingerprint(current.pendingRevision!, session);
+            } else {
+              await this.restorePreviousListingFingerprint(current.pendingRevision!, session);
+            }
           }
           const [decisionRecord] = await this.models.ReviewDecision.create(
             [
@@ -2007,6 +2027,40 @@ export class MongooseListingRepository implements ListingRepository {
     );
   }
 
+  private async applyApprovedListingFingerprint(
+    revision: Pick<PendingListingRevisionDocument, 'proposedFingerprint'>,
+    session: mongoose.ClientSession,
+  ) {
+    if (!revision.proposedFingerprint) return;
+    const duplicate = await this.models.ListingFingerprintGuard.exists({
+      listingId: { $ne: revision.proposedFingerprint.listingId },
+      normalizedAddressHash: revision.proposedFingerprint.normalizedAddressHash,
+      contentFingerprintHash: revision.proposedFingerprint.contentFingerprintHash,
+      unitFingerprintHash: revision.proposedFingerprint.unitFingerprintHash,
+    }).session(session);
+    if (duplicate) {
+      await this.models.ListingFingerprintGuard.deleteOne(
+        { listingId: revision.proposedFingerprint.listingId },
+        { session },
+      );
+      return;
+    }
+    await this.models.ListingFingerprintGuard.updateOne(
+      { listingId: revision.proposedFingerprint.listingId },
+      {
+        $set: {
+          ownerId: revision.proposedFingerprint.ownerId,
+          category: revision.proposedFingerprint.category,
+          normalizedAddressHash: revision.proposedFingerprint.normalizedAddressHash,
+          contentFingerprintHash: revision.proposedFingerprint.contentFingerprintHash,
+          unitFingerprintHash: revision.proposedFingerprint.unitFingerprintHash,
+        },
+        $setOnInsert: { listingId: revision.proposedFingerprint.listingId },
+      },
+      { upsert: true, session },
+    );
+  }
+
   private async withRetryableTransaction<T>(work: (session: mongoose.ClientSession) => Promise<T>) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const session = await mongoose.startSession();
@@ -2063,6 +2117,7 @@ const toStoredPendingRevision = (
   ...(record.checkResult ? { checkResult: record.checkResult } : {}),
   reasonCodes: record.reasonCodes as AutomatedListingCheckReasonCode[],
   messages: record.messages,
+  ...(record.proposedFingerprint ? { proposedFingerprint: record.proposedFingerprint } : {}),
   ...(record.previousFingerprint ? { previousFingerprint: record.previousFingerprint } : {}),
   submittedAt: record.submittedAt,
   updatedAt: record.updatedAt,

@@ -301,8 +301,10 @@ export class InMemoryListingRepository implements ListingRepository {
       });
       let exactFingerprintMatches = 0;
       let previousFingerprint: ListingFingerprintParts | undefined;
+      let proposedFingerprint: ListingFingerprintParts | undefined;
       if (preliminaryCheck.decision !== 'changes_required') {
         const fingerprint = fingerprintForListing(proposal, now, input.fingerprintPepper);
+        proposedFingerprint = fingerprint;
         exactFingerprintMatches = this.fingerprints.filter(
           (storedFingerprint) =>
             storedFingerprint.listingId !== current.id &&
@@ -364,6 +366,7 @@ export class InMemoryListingRepository implements ListingRepository {
         checkResult: check.decision,
         reasonCodes: check.reasonCodes,
         messages: check.messages,
+        ...(proposedFingerprint ? { proposedFingerprint } : {}),
         ...(previousFingerprint ? { previousFingerprint } : {}),
         submittedAt: now,
         updatedAt: now,
@@ -815,8 +818,12 @@ export class InMemoryListingRepository implements ListingRepository {
       const now = new Date();
       const toStatus = statusForDecision(input.decision);
       const isMaterialEditReview = current.status === 'live' && current.pendingRevision;
-      if (isMaterialEditReview && input.decision !== 'approve') {
-        this.restorePreviousFingerprint(current.pendingRevision!);
+      if (isMaterialEditReview) {
+        if (input.decision === 'approve') {
+          this.applyApprovedFingerprint(current.pendingRevision!);
+        } else {
+          this.restorePreviousFingerprint(current.pendingRevision!);
+        }
       }
       const nextPendingRevision =
         isMaterialEditReview && input.decision !== 'approve'
@@ -973,6 +980,31 @@ export class InMemoryListingRepository implements ListingRepository {
       this.fingerprints[existingIndex] = revision.previousFingerprint;
     } else {
       this.fingerprints.push(revision.previousFingerprint);
+    }
+  }
+
+  private applyApprovedFingerprint(revision: StoredPendingListingRevision) {
+    if (!revision.proposedFingerprint) return;
+    const duplicateIndex = this.fingerprints.findIndex(
+      (storedFingerprint) =>
+        storedFingerprint.listingId !== revision.proposedFingerprint!.listingId &&
+        storedFingerprint.normalizedAddressHash ===
+          revision.proposedFingerprint!.normalizedAddressHash &&
+        storedFingerprint.contentFingerprintHash ===
+          revision.proposedFingerprint!.contentFingerprintHash &&
+        storedFingerprint.unitFingerprintHash === revision.proposedFingerprint!.unitFingerprintHash,
+    );
+    const currentIndex = this.fingerprints.findIndex(
+      (storedFingerprint) => storedFingerprint.listingId === revision.proposedFingerprint!.listingId,
+    );
+    if (duplicateIndex >= 0) {
+      if (currentIndex >= 0) this.fingerprints.splice(currentIndex, 1);
+      return;
+    }
+    if (currentIndex >= 0) {
+      this.fingerprints[currentIndex] = revision.proposedFingerprint;
+    } else {
+      this.fingerprints.push(revision.proposedFingerprint);
     }
   }
 }

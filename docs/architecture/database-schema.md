@@ -145,6 +145,15 @@ Indexes:
     checkResult?: "passed_publish" | "manual_review" | "changes_required",
     reasonCodes: string[],
     messages: string[],
+    proposedFingerprint?: {
+      listingId: ObjectId | string,
+      ownerId: ObjectId | string,
+      category: string,
+      normalizedAddressHash: string,
+      contentFingerprintHash: string,
+      unitFingerprintHash: string,
+      createdAt: Date
+    },
     previousFingerprint?: {
       listingId: ObjectId | string,
       ownerId: ObjectId | string,
@@ -279,7 +288,7 @@ Indexes:
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. `previousFingerprint` is internal HMAC guard material used only to restore the approved live duplicate guard when a pending material revision is cancelled, rejected, or sent back for changes; it is not returned in owner/admin DTOs or audit metadata.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. `proposedFingerprint` and `previousFingerprint` are internal HMAC guard material: approval applies the proposed guard or removes the listing's stale old guard when another listing already owns the approved duplicate fingerprint, while cancellation/rejection/request-changes restore or retain the approved live guard. These fields are not returned in owner/admin DTOs or audit metadata.
 
 ### 3.6 `publisherDeclarations`
 
