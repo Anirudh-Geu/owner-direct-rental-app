@@ -155,12 +155,18 @@ const summarizePresence = (value: unknown) => {
 
 const summarizeValue = (value: unknown): string => {
   if (value === undefined || value === null || value === '') return 'not set';
-  if (typeof value === 'string') return value.trim().slice(0, 120);
+  if (typeof value === 'string') return redactPersonalSummary(value).slice(0, 120);
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? '' : 's'}`;
   if (isPlainObject(value)) return 'changed';
   return 'changed';
 };
+
+const redactPersonalSummary = (value: string) =>
+  value
+    .trim()
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/(?:\+?\d[\s().-]*){8,}/g, '[redacted-phone]');
 
 const valueAtPath = (value: ListingComparable, path: string): unknown =>
   path.split('.').reduce<unknown>((cursor, key) => {

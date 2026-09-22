@@ -145,6 +145,15 @@ Indexes:
     checkResult?: "passed_publish" | "manual_review" | "changes_required",
     reasonCodes: string[],
     messages: string[],
+    previousFingerprint?: {
+      listingId: ObjectId | string,
+      ownerId: ObjectId | string,
+      category: string,
+      normalizedAddressHash: string,
+      contentFingerprintHash: string,
+      unitFingerprintHash: string,
+      createdAt: Date
+    },
     submittedAt: Date,
     updatedAt: Date,
     supersededAt?: Date
@@ -264,11 +273,13 @@ Indexes:
 - `{ _id: 1, ownerId: 1, version: 1 }`
 - `{ latestAutomatedCheckRunId: 1 }` sparse
 - `{ "pendingRevision.status": 1, category: 1, submittedAt: 1, _id: 1 }`
+- `{ "pendingRevision.status": 1, "pendingRevision.category": 1, "pendingRevision.submittedAt": 1, _id: 1 }`
+- `{ "pendingRevision.status": 1, "pendingRevision.category": 1, "pendingRevision.submittedAt": -1, _id: -1 }`
 - `{ _id: 1, ownerId: 1, "pendingRevision.id": 1 }`
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, and stable submitted-time cursor pagination. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. `previousFingerprint` is internal HMAC guard material used only to restore the approved live duplicate guard when a pending material revision is cancelled, rejected, or sent back for changes; it is not returned in owner/admin DTOs or audit metadata.
 
 ### 3.6 `publisherDeclarations`
 
@@ -313,9 +324,9 @@ Indexes: `{ userId: 1, acceptedAt: -1 }`, `{ propertyId: 1 }`, `{ declarationTex
 
 Indexes: unique `{ runId: 1 }`, `{ propertyId: 1, createdAt: -1 }`, sparse `{ propertyId: 1, revisionId: 1 }`, `{ result: 1, createdAt: -1 }`, `{ reasonCodes: 1, _id: 1 }`
 
-Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E review queue reason filtering is applied inside MongoDB: it scans the indexed active review queue in cursor order, converts each candidate listing's `latestAutomatedCheckRunId` to an ObjectId, and performs a bounded `$lookup` to that single latest check with the requested `reasonCodes` value. Historical runs do not qualify a listing for a current reason filter, and the API does not load a global automated-check ID set into Node memory.
+Phase 3C check runs persist deterministic reason codes and bounded evidence only. Current checks cover required fields/photos, exact normalized duplicate signals, repeated submission/edit signals, brokerage/prohibited/document-evidence/contact text, implausible numeric values, inconsistent category details, and basic ready-photo metadata. There is no stored risk score unless a future real scoring system is approved and documented. Phase 3E/3F review queue reason filtering is applied inside MongoDB: it scans the indexed active review queue, derives the effective review timestamp, converts each candidate listing's `latestAutomatedCheckRunId` to an ObjectId, and performs a bounded `$lookup` to that single latest check with the requested `reasonCodes` value before effective-time sorting/pagination. Historical runs do not qualify a listing for a current reason filter, and the API does not load a global automated-check ID set into Node memory.
 
-Phase 3F edit check runs use `trigger=edit` and may include a `revisionId`. Stored evidence remains bounded to safe deterministic evidence such as missing field keys and guided-photo labels; raw fingerprints, provider IDs, tokens, IP/device hashes, and unrestricted private data are not stored in audit metadata or DTOs.
+Phase 3F edit check runs use `trigger=edit` and may include a `revisionId`. Stored evidence remains bounded to safe deterministic evidence such as missing field keys, guided-photo labels, exact duplicate counts, and recent rolling-attempt counts; raw fingerprints, provider IDs, tokens, IP/device hashes, and unrestricted private data are not stored in audit metadata or DTOs.
 
 ### 3.7.1 `listingSubmissionIdempotencyKeys`
 
@@ -381,11 +392,11 @@ Normalized duplicate-signal guard records. Sensitive address comparison material
 
 Indexes: unique `{ listingId: 1 }`, `{ ownerId: 1, category: 1 }`, unique `{ normalizedAddressHash: 1, contentFingerprintHash: 1, unitFingerprintHash: 1 }`
 
-The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions to manual review rather than exposing exact address data or permanently blocking legitimate units.
+The unit fingerprint includes category/detail dimensions so legitimate separate units at the same property are not automatically merged. Duplicate signals route suspicious submissions and material edits to manual review rather than exposing exact address data or permanently blocking legitimate units. Material edit duplicate checks build the proposed revision fingerprint in the same Mongo transaction, exclude the current listing's guard, and restore the previous guard if the pending revision is not approved.
 
 ### 3.7.3 `listingSubmissionAttemptLedgers`
 
-Deterministic owner attempt ledgers for repeated-submission signals, including failed validation attempts. The Mongo transaction appends each submission attempt and prunes attempts older than the rolling preceding 60 minutes (`createdAt >= now - 60 minutes` remains counted), so the signal is not tied to wall-clock hour buckets.
+Deterministic owner attempt ledgers for repeated submission/material-edit signals, including failed validation attempts. The Mongo transaction appends each submission or material-edit attempt and prunes attempts older than the rolling preceding 60 minutes (`createdAt >= now - 60 minutes` remains counted), so the signal is not tied to wall-clock hour buckets.
 
 ```ts
 {
@@ -421,7 +432,7 @@ Submission and listing-state audit history.
 
 Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ actorId: 1, createdAt: -1 }`, `{ action: 1 }`
 
-`automated_check_completed`, `state_transition_rejected`, submission `state_transitioned`, and Phase 3E `moderation_decision_applied` records store applicable safe reason codes. Moderation audit metadata is bounded to safe fields such as decision ID, decision type, and whether a note exists; unrestricted note text remains on the review decision record. Audit entries do not store exact address data, fingerprint material, IP/device hashes, provider secrets, raw auth tokens, or internal evidence blobs.
+`automated_check_completed`, `state_transition_rejected`, submission `state_transitioned`, Phase 3E `moderation_decision_applied`, and Phase 3F edit-revision audit records store applicable safe reason codes. Edit audit metadata stores only field paths/classifications plus bounded revision/check identifiers. Moderation audit metadata is bounded to safe fields such as decision ID, decision type, revision ID, and whether a note exists; unrestricted note text remains on the review decision record. Audit entries do not store raw phone numbers, email addresses, exact/private addresses, precise coordinates, fingerprint material, IP/device hashes, provider secrets, raw auth tokens, internal evidence blobs, or unrestricted user-entered text.
 
 ### 3.8 `propertyVersions`
 

@@ -203,6 +203,59 @@ const createManualReviewListing = async (
   };
 };
 
+const createLiveListing = async (
+  context: Awaited<ReturnType<typeof createMongoReviewTestApp>>,
+  suffix: string,
+) => {
+  const auth = token(`7${suffix}`);
+  const ownerId = await activateOwner(context.app, auth);
+  const created = await request(context.app)
+    .post('/api/v1/listings')
+    .set('Authorization', auth)
+    .send(completeDraft(`Mongo live flat ${suffix}`));
+  expect(created.status).toBe(201);
+  await attachRequiredPhotos(context, ownerId, created.body.data.listing.id);
+  const submitted = await request(context.app)
+    .post(`/api/v1/listings/${created.body.data.listing.id}/submit`)
+    .set('Authorization', auth)
+    .set('Idempotency-Key', `mongo-review-live-submit-${suffix}`)
+    .send({
+      version: created.body.data.listing.version,
+      declarationAccepted: true,
+      declarationTextVersion: env.LISTING_DECLARATION_VERSION,
+      termsAccepted: true,
+    });
+  expect(submitted.status).toBe(200);
+  expect(submitted.body.data.submission.status).toBe('live');
+  return {
+    auth,
+    ownerId,
+    listingId: created.body.data.listing.id as string,
+    version: submitted.body.data.submission.version as number,
+  };
+};
+
+const createMaterialReviewListing = async (
+  context: Awaited<ReturnType<typeof createMongoReviewTestApp>>,
+  suffix: string,
+  patch: Record<string, unknown> = { title: 'Call 9999999999 for material review' },
+  category?: string,
+) => {
+  const live = await createLiveListing(context, suffix);
+  const edited = await request(context.app)
+    .post(`/api/v1/listings/${live.listingId}/edit`)
+    .set('Authorization', live.auth)
+    .set('Idempotency-Key', `mongo-review-material-edit-${suffix}`)
+    .send({ expectedVersion: live.version, ...(category ? { category } : {}), patch });
+  expect(edited.status).toBe(200);
+  expect(edited.body.data.edit.pendingRevision.status).toBe('manual_review');
+  return {
+    ...live,
+    version: edited.body.data.edit.version as number,
+    revisionId: edited.body.data.edit.pendingRevision.id as string,
+  };
+};
+
 const reviewDecisionFingerprint = (input: {
   actorId: string;
   listingId: string;
@@ -342,6 +395,153 @@ describe('Phase 3E Mongo-backed review decisions', () => {
     );
     expect(historicalReason.status).toBe(200);
     expect(historicalReason.body.data.results).toHaveLength(0);
+  });
+
+  it('orders interleaved initial submissions and material revisions by effective review time', async () => {
+    const context = await createMongoReviewTestApp();
+    const initialEarly = await createManualReviewListing(context, '811');
+    const material = await createMaterialReviewListing(context, '812');
+    const initialLate = await createManualReviewListing(context, '813');
+    const models = getListingModels();
+    await Promise.all([
+      models.Property.updateOne(
+        { _id: initialEarly.listingId },
+        { $set: { submittedAt: new Date('2026-09-21T10:00:00.000Z') } },
+      ),
+      models.Property.updateOne(
+        { _id: material.listingId },
+        {
+          $set: {
+            submittedAt: new Date('2026-09-20T07:00:00.000Z'),
+            'pendingRevision.submittedAt': new Date('2026-09-21T11:00:00.000Z'),
+          },
+        },
+      ),
+      models.Property.updateOne(
+        { _id: initialLate.listingId },
+        { $set: { submittedAt: new Date('2026-09-21T12:00:00.000Z') } },
+      ),
+    ]);
+
+    const oldest = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?order=oldest')
+      .set('Authorization', moderatorToken);
+    const newest = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?order=newest')
+      .set('Authorization', moderatorToken);
+
+    expect(oldest.status).toBe(200);
+    expect(oldest.body.data.results.map((item: { listingId: string }) => item.listingId)).toEqual([
+      initialEarly.listingId,
+      material.listingId,
+      initialLate.listingId,
+    ]);
+    expect(newest.status).toBe(200);
+    expect(newest.body.data.results.map((item: { listingId: string }) => item.listingId)).toEqual([
+      initialLate.listingId,
+      material.listingId,
+      initialEarly.listingId,
+    ]);
+    expect(oldest.body.data.results[1].submittedAt).toBe('2026-09-21T11:00:00.000Z');
+  });
+
+  it('keeps effective-time cursor pagination stable across equal timestamps', async () => {
+    const context = await createMongoReviewTestApp();
+    const first = await createManualReviewListing(context, '814');
+    const second = await createMaterialReviewListing(context, '815');
+    const third = await createManualReviewListing(context, '816');
+    const sameTime = new Date('2026-09-21T13:00:00.000Z');
+    const models = getListingModels();
+    await Promise.all([
+      models.Property.updateOne({ _id: first.listingId }, { $set: { submittedAt: sameTime } }),
+      models.Property.updateOne(
+        { _id: second.listingId },
+        { $set: { submittedAt: new Date('2026-09-20T07:00:00.000Z'), 'pendingRevision.submittedAt': sameTime } },
+      ),
+      models.Property.updateOne({ _id: third.listingId }, { $set: { submittedAt: sameTime } }),
+    ]);
+    const expected = [first.listingId, second.listingId, third.listingId].sort((left, right) =>
+      new mongoose.Types.ObjectId(left).toString().localeCompare(
+        new mongoose.Types.ObjectId(right).toString(),
+      ),
+    );
+
+    const pageOne = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?limit=1&order=oldest')
+      .set('Authorization', moderatorToken);
+    const pageTwo = await request(context.app)
+      .get(
+        `/api/v1/admin/listing-reviews?limit=1&order=oldest&cursor=${encodeURIComponent(pageOne.body.data.nextCursor)}`,
+      )
+      .set('Authorization', moderatorToken);
+    const pageThree = await request(context.app)
+      .get(
+        `/api/v1/admin/listing-reviews?limit=1&order=oldest&cursor=${encodeURIComponent(pageTwo.body.data.nextCursor)}`,
+      )
+      .set('Authorization', moderatorToken);
+    const seen = [pageOne, pageTwo, pageThree].flatMap((page) =>
+      page.body.data.results.map((item: { listingId: string }) => item.listingId),
+    );
+
+    expect(pageOne.status).toBe(200);
+    expect(pageTwo.status).toBe(200);
+    expect(pageThree.status).toBe(200);
+    expect(seen).toEqual(expected);
+    expect(new Set(seen).size).toBe(3);
+    expect(pageThree.body.data.nextCursor).toBeUndefined();
+  });
+
+  it('filters material reviews by pending category and latest check reason', async () => {
+    const context = await createMongoReviewTestApp();
+    const material = await createMaterialReviewListing(context, '817', {
+      title: 'Call 9999999999 for category material review',
+      details: { unitAvailable: true },
+      policies: {
+        kitchenSetup: 'private',
+        bathroomAccess: 'private',
+        utilityChargingMethod: 'metered',
+      },
+    }, 'studio_1rk');
+    const models = getListingModels();
+    await models.AutomatedCheck.create({
+      runId: `old-material-${material.listingId}`,
+      propertyId: material.listingId,
+      triggeredBy: 'test-owner',
+      trigger: 'edit',
+      revisionId: material.revisionId,
+      result: 'manual_review',
+      reasonCodes: ['duplicate_listing_signal'],
+      messages: ['Historical duplicate signal'],
+      createdAt: new Date('2026-09-21T07:00:00.000Z'),
+    });
+
+    const studio = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?category=studio_1rk')
+      .set('Authorization', moderatorToken);
+    const flat = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?category=flat')
+      .set('Authorization', moderatorToken);
+    const currentReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=contact_info_in_text')
+      .set('Authorization', moderatorToken);
+    const oldReason = await request(context.app)
+      .get('/api/v1/admin/listing-reviews?reasonCode=duplicate_listing_signal')
+      .set('Authorization', moderatorToken);
+
+    expect(studio.status).toBe(200);
+    expect(studio.body.data.results.map((item: { listingId: string }) => item.listingId)).toContain(
+      material.listingId,
+    );
+    expect(flat.status).toBe(200);
+    expect(flat.body.data.results.map((item: { listingId: string }) => item.listingId)).not.toContain(
+      material.listingId,
+    );
+    expect(currentReason.body.data.results.map((item: { listingId: string }) => item.listingId)).toContain(
+      material.listingId,
+    );
+    expect(oldReason.body.data.results.map((item: { listingId: string }) => item.listingId)).not.toContain(
+      material.listingId,
+    );
   });
 
   it('rejects structurally invalid Mongo queue cursors', async () => {

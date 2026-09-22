@@ -1,4 +1,4 @@
-import mongoose, { Schema, Types, model, type Model } from 'mongoose';
+import mongoose, { Schema, Types, model, type Model, type PipelineStage } from 'mongoose';
 import {
   type AdminListingReviewDecision,
   type AdminListingReviewFilters,
@@ -77,6 +77,15 @@ interface PendingListingRevisionDocument {
   checkResult?: 'passed_publish' | 'manual_review' | 'changes_required';
   reasonCodes: string[];
   messages: string[];
+  previousFingerprint?: {
+    listingId: string;
+    ownerId: string;
+    category: ListingCategory;
+    normalizedAddressHash: string;
+    contentFingerprintHash: string;
+    unitFingerprintHash: string;
+    createdAt: Date;
+  };
   submittedAt: Date;
   updatedAt: Date;
   supersededAt?: Date;
@@ -315,6 +324,7 @@ const pendingRevisionSchema = new Schema<PendingListingRevisionDocument>(
     checkResult: { type: String, enum: ['passed_publish', 'manual_review', 'changes_required'] },
     reasonCodes: { type: [String], default: [] },
     messages: { type: [String], default: [] },
+    previousFingerprint: { type: Schema.Types.Mixed },
     submittedAt: { type: Date, required: true },
     updatedAt: { type: Date, required: true },
     supersededAt: Date,
@@ -356,6 +366,18 @@ propertySchema.index({ ownerId: 1, createIdempotencyKey: 1 }, { unique: true, sp
 propertySchema.index({ _id: 1, ownerId: 1, version: 1 });
 propertySchema.index({ latestAutomatedCheckRunId: 1 }, { sparse: true });
 propertySchema.index({ 'pendingRevision.status': 1, category: 1, submittedAt: 1, _id: 1 });
+propertySchema.index({
+  'pendingRevision.status': 1,
+  'pendingRevision.category': 1,
+  'pendingRevision.submittedAt': 1,
+  _id: 1,
+});
+propertySchema.index({
+  'pendingRevision.status': 1,
+  'pendingRevision.category': 1,
+  'pendingRevision.submittedAt': -1,
+  _id: -1,
+});
 propertySchema.index({ _id: 1, ownerId: 1, 'pendingRevision.id': 1 });
 
 const unitSchema = new Schema<UnitDocument>(
@@ -594,7 +616,9 @@ export class MongooseListingRepository implements ListingRepository {
   constructor(
     private readonly faults: {
       failSubmitBeforeIdempotencyStore?: () => boolean;
+      failEditBeforeIdempotencyStore?: () => boolean;
       failReviewDecisionBeforeIdempotencyStore?: () => boolean;
+      editNow?: () => Date;
       submissionNow?: () => Date;
     } = {},
   ) {}
@@ -840,7 +864,10 @@ export class MongooseListingRepository implements ListingRepository {
                 version: updated.version,
                 reasonCodes: [],
                 correlationId: input.correlationId,
-                safeMetadata: { classification: 'harmless', changedFields: input.changedFields },
+                safeMetadata: {
+                  classification: 'harmless',
+                  changedFields: auditChangedFields(input.changedFields),
+                },
               },
             ],
             { session, ordered: true },
@@ -859,7 +886,7 @@ export class MongooseListingRepository implements ListingRepository {
           };
         }
       } else {
-        const now = new Date();
+        const now = this.faults.editNow?.() ?? new Date();
         const revisionId = opaqueId();
         const readyMedia = await this.listReadyMediaForSubmission(
           input.listingId,
@@ -871,29 +898,55 @@ export class MongooseListingRepository implements ListingRepository {
           category: input.category,
           draft: input.draft,
         });
-        const check = await input.checkProvider.run({
-          listing: {
-            ...toRequiredFieldSource(proposedListing, {
-              publisherDeclarationAccepted: true,
-              termsAccepted: true,
-              guidedPhotoLabels: readyMedia
-                .map((asset) => asset.guidedLabel)
-                .filter(Boolean) as string[],
-            }),
-            id: input.listingId,
-            ownerId: input.ownerId,
-            version: current.version,
-            status: current.status,
+        const priorAttempts = await this.recordSubmissionAttempt(input.ownerId, now, session);
+        const listingForCheck = {
+          ...toRequiredFieldSource(proposedListing, {
+            publisherDeclarationAccepted: true,
+            termsAccepted: true,
+            guidedPhotoLabels: readyMedia
+              .map((asset) => asset.guidedLabel)
+              .filter(Boolean) as string[],
+          }),
+          id: input.listingId,
+          ownerId: input.ownerId,
+          version: current.version,
+          status: current.status,
+        };
+        const mediaForCheck = readyMedia.map((asset) => ({
+          id: asset.id,
+          ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+          width: asset.width,
+          height: asset.height,
+          bytes: asset.bytes,
+        }));
+        const preliminaryCheck = await input.checkProvider.run({
+          listing: listingForCheck,
+          media: mediaForCheck,
+          duplicateSignals: {
+            exactFingerprintMatches: 0,
+            recentSubmissionAttemptsLastHour: priorAttempts,
           },
-          media: readyMedia.map((asset) => ({
-            id: asset.id,
-            ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
-            width: asset.width,
-            height: asset.height,
-            bytes: asset.bytes,
-          })),
-          duplicateSignals: { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 },
         });
+        const duplicateSignals: ListingDuplicateSignals & {
+          previousFingerprint?: ReturnType<typeof fingerprintForListing>;
+        } =
+          preliminaryCheck.decision === 'changes_required'
+            ? { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: priorAttempts }
+            : await this.updateListingFingerprintForMaterialEdit(
+                fingerprintForListing(proposedListing, now, input.fingerprintPepper),
+                session,
+              );
+        const check =
+          preliminaryCheck.decision === 'changes_required'
+            ? preliminaryCheck
+            : await input.checkProvider.run({
+                listing: listingForCheck,
+                media: mediaForCheck,
+                duplicateSignals: {
+                  exactFingerprintMatches: duplicateSignals.exactFingerprintMatches,
+                  recentSubmissionAttemptsLastHour: priorAttempts,
+                },
+              });
         const [checkRun] = await this.models.AutomatedCheck.create(
           [
             {
@@ -911,6 +964,14 @@ export class MongooseListingRepository implements ListingRepository {
                 guidedPhotoLabels: Array.isArray(check.evidence.guidedPhotoLabels)
                   ? check.evidence.guidedPhotoLabels
                   : [],
+                exactFingerprintMatches:
+                  typeof check.evidence.exactFingerprintMatches === 'number'
+                    ? check.evidence.exactFingerprintMatches
+                    : 0,
+                recentSubmissionAttemptsLastHour:
+                  typeof check.evidence.recentSubmissionAttemptsLastHour === 'number'
+                    ? check.evidence.recentSubmissionAttemptsLastHour
+                    : priorAttempts,
               },
               messages: check.messages,
               createdAt: now,
@@ -936,6 +997,9 @@ export class MongooseListingRepository implements ListingRepository {
           checkResult: check.decision,
           reasonCodes: check.reasonCodes,
           messages: check.messages,
+          ...(duplicateSignals.previousFingerprint
+            ? { previousFingerprint: duplicateSignals.previousFingerprint }
+            : {}),
           submittedAt: now,
           updatedAt: now,
         };
@@ -991,7 +1055,7 @@ export class MongooseListingRepository implements ListingRepository {
                 safeMetadata: {
                   revisionId,
                   classification: 'material',
-                  changedFields: input.changedFields,
+                  changedFields: auditChangedFields(input.changedFields),
                   checkRunId: checkRun._id.toString(),
                 },
               },
@@ -1018,6 +1082,9 @@ export class MongooseListingRepository implements ListingRepository {
         }
       }
 
+      if (this.faults.failEditBeforeIdempotencyStore?.()) {
+        throw new Error('Injected listing edit finalization fault');
+      }
       await this.models.ListingEditIdempotency.updateOne(
         { key: input.idempotencyKey, ownerId: input.ownerId, listingId: input.listingId },
         { $set: { status: 'stored', result: stored } },
@@ -1033,20 +1100,10 @@ export class MongooseListingRepository implements ListingRepository {
     if (!Types.ObjectId.isValid(input.listingId)) {
       return { ok: false as const, reason: 'not_found_or_forbidden' as const };
     }
-    const record = await this.models.Property.findOneAndUpdate(
-      {
-        _id: input.listingId,
-        ownerId: input.ownerId,
-        version: input.expectedVersion,
-        'pendingRevision.status': 'manual_review',
-      },
-      { $unset: { pendingRevision: 1 }, $inc: { version: 1 } },
-      { new: true, runValidators: true },
-    ).lean<PropertyDocument | null>();
-    if (!record) {
+    return this.withRetryableTransaction(async (session) => {
       const current = await this.models.Property.findById(input.listingId)
-        .select({ ownerId: 1, version: 1, status: 1, pendingRevision: 1 })
-        .lean<Pick<PropertyDocument, 'ownerId' | 'version' | 'status' | 'pendingRevision'> | null>();
+        .session(session)
+        .lean<PropertyDocument | null>();
       if (!current || current.ownerId !== input.ownerId) {
         return { ok: false as const, reason: 'not_found_or_forbidden' as const };
       }
@@ -1057,23 +1114,49 @@ export class MongooseListingRepository implements ListingRepository {
           currentVersion: current.version,
         };
       }
-      return {
-        ok: false as const,
-        reason: 'invalid_state' as const,
-        currentStatus: current.pendingRevision?.status ?? current.status,
-      };
-    }
-    await this.models.ListingAuditEvent.create({
-      propertyId: input.listingId,
-      actorId: input.ownerId,
-      action: 'edit_revision_cancelled',
-      fromStatus: 'manual_review',
-      toStatus: 'live',
-      version: record.version,
-      reasonCodes: [],
-      correlationId: input.correlationId,
+      if (current.pendingRevision?.status !== 'manual_review') {
+        return {
+          ok: false as const,
+          reason: 'invalid_state' as const,
+          currentStatus: current.pendingRevision?.status ?? current.status,
+        };
+      }
+      const record = await this.models.Property.findOneAndUpdate(
+        {
+          _id: input.listingId,
+          ownerId: input.ownerId,
+          version: input.expectedVersion,
+          'pendingRevision.status': 'manual_review',
+          'pendingRevision.id': current.pendingRevision.id,
+        },
+        { $unset: { pendingRevision: 1 }, $inc: { version: 1 } },
+        { new: true, session, runValidators: true },
+      ).lean<PropertyDocument | null>();
+      if (!record) {
+        return {
+          ok: false as const,
+          reason: 'version_conflict' as const,
+          currentVersion: input.expectedVersion,
+        };
+      }
+      await this.restorePreviousListingFingerprint(current.pendingRevision, session);
+      await this.models.ListingAuditEvent.create(
+        [
+          {
+            propertyId: input.listingId,
+            actorId: input.ownerId,
+            action: 'edit_revision_cancelled',
+            fromStatus: 'manual_review',
+            toStatus: 'live',
+            version: record.version,
+            reasonCodes: [],
+            correlationId: input.correlationId,
+          },
+        ],
+        { session, ordered: true },
+      );
+      return { ok: true as const, listing: toStoredListing(record) };
     });
-    return { ok: true as const, listing: toStoredListing(record) };
   }
 
   async submitListing(input: Parameters<ListingRepository['submitListing']>[0]) {
@@ -1428,59 +1511,84 @@ export class MongooseListingRepository implements ListingRepository {
       andFilters.push({
         $or: [
           { status: 'manual_review', category: input.category },
-          { 'pendingRevision.status': 'manual_review', 'pendingRevision.category': input.category },
+          {
+            status: 'live',
+            'pendingRevision.status': 'manual_review',
+            'pendingRevision.category': input.category,
+          },
         ],
       });
     }
+    const pipeline: PipelineStage[] = [
+      { $match: andFilters.length === 1 ? andFilters[0]! : { $and: andFilters } },
+      {
+        $addFields: {
+          effectiveReviewSubmittedAt: {
+            $cond: [
+              { $eq: ['$pendingRevision.status', 'manual_review'] },
+              '$pendingRevision.submittedAt',
+              { $ifNull: ['$submittedAt', '$updatedAt'] },
+            ],
+          },
+          latestAutomatedCheckObjectId: {
+            $convert: {
+              input: '$latestAutomatedCheckRunId',
+              to: 'objectId',
+              onError: null,
+              onNull: null,
+            },
+          },
+        },
+      },
+    ];
     if (cursor && submittedAtCursor) {
-      andFilters.push({
-        $or:
-          input.order === 'oldest'
-            ? [
-                { submittedAt: { $gt: submittedAtCursor } },
-                { submittedAt: submittedAtCursor, _id: { $gt: new Types.ObjectId(cursor.id) } },
-              ]
-            : [
-                { submittedAt: { $lt: submittedAtCursor } },
-                { submittedAt: submittedAtCursor, _id: { $lt: new Types.ObjectId(cursor.id) } },
-              ],
+      pipeline.push({
+        $match: {
+          $or:
+            input.order === 'oldest'
+              ? [
+                  { effectiveReviewSubmittedAt: { $gt: submittedAtCursor } },
+                  {
+                    effectiveReviewSubmittedAt: submittedAtCursor,
+                    _id: { $gt: new Types.ObjectId(cursor.id) },
+                  },
+                ]
+              : [
+                  { effectiveReviewSubmittedAt: { $lt: submittedAtCursor } },
+                  {
+                    effectiveReviewSubmittedAt: submittedAtCursor,
+                    _id: { $lt: new Types.ObjectId(cursor.id) },
+                  },
+                ],
+        },
       });
     }
-    const filter: Record<string, unknown> =
-      andFilters.length === 1 ? andFilters[0]! : { $and: andFilters };
-    const records = input.reasonCode
-      ? await this.models.Property.aggregate<PropertyDocument>([
-          { $match: filter },
-          { $sort: { submittedAt: direction, _id: direction } },
-          {
-            $addFields: {
-              latestAutomatedCheckObjectId: {
-                $convert: {
-                  input: '$latestAutomatedCheckRunId',
-                  to: 'objectId',
-                  onError: null,
-                  onNull: null,
-                },
-              },
-            },
+    if (input.reasonCode) {
+      pipeline.push(
+        {
+          $lookup: {
+            from: 'automatedCheckRuns',
+            localField: 'latestAutomatedCheckObjectId',
+            foreignField: '_id',
+            as: 'latestReasonCheck',
+            pipeline: [{ $match: { reasonCodes: input.reasonCode } }],
           },
-          {
-            $lookup: {
-              from: 'automatedCheckRuns',
-              localField: 'latestAutomatedCheckObjectId',
-              foreignField: '_id',
-              as: 'latestReasonCheck',
-              pipeline: [{ $match: { reasonCodes: input.reasonCode } }],
-            },
-          },
-          { $match: { latestReasonCheck: { $ne: [] } } },
-          { $project: { latestAutomatedCheckObjectId: 0, latestReasonCheck: 0 } },
-          { $limit: input.limit + 1 },
-        ])
-      : await this.models.Property.find(filter)
-          .sort({ submittedAt: direction, _id: direction })
-          .limit(input.limit + 1)
-          .lean<PropertyDocument[]>();
+        },
+        { $match: { latestReasonCheck: { $ne: [] } } },
+      );
+    }
+    pipeline.push(
+      { $sort: { effectiveReviewSubmittedAt: direction, _id: direction } },
+      { $limit: input.limit + 1 },
+      {
+        $project: {
+          effectiveReviewSubmittedAt: 0,
+          latestAutomatedCheckObjectId: 0,
+          latestReasonCheck: 0,
+        },
+      },
+    );
+    const records = await this.models.Property.aggregate<PropertyDocument>(pipeline);
     const limited = records.slice(0, input.limit);
     const hasMore = records.length > input.limit;
     const cursorRecord = limited.at(-1);
@@ -1633,6 +1741,9 @@ export class MongooseListingRepository implements ListingRepository {
             details: { receivedVersion: input.expectedVersion },
           };
         } else {
+          if (isMaterialEditReview && input.decision !== 'approve') {
+            await this.restorePreviousListingFingerprint(current.pendingRevision!, session);
+          }
           const [decisionRecord] = await this.models.ReviewDecision.create(
             [
               {
@@ -1821,6 +1932,81 @@ export class MongooseListingRepository implements ListingRepository {
     return { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 };
   }
 
+  private async updateListingFingerprintForMaterialEdit(
+    fingerprint: ReturnType<typeof fingerprintForListing>,
+    session: mongoose.ClientSession,
+  ): Promise<
+    ListingDuplicateSignals & { previousFingerprint?: ReturnType<typeof fingerprintForListing> }
+  > {
+    const previousFingerprint = await this.models.ListingFingerprintGuard.findOne({
+      listingId: fingerprint.listingId,
+    })
+      .session(session)
+      .lean<ListingFingerprintGuardDocument | null>();
+    const existingDuplicate = await this.models.ListingFingerprintGuard.exists({
+      listingId: { $ne: fingerprint.listingId },
+      normalizedAddressHash: fingerprint.normalizedAddressHash,
+      contentFingerprintHash: fingerprint.contentFingerprintHash,
+      unitFingerprintHash: fingerprint.unitFingerprintHash,
+    }).session(session);
+    if (existingDuplicate) {
+      return { exactFingerprintMatches: 1, recentSubmissionAttemptsLastHour: 0 };
+    }
+
+    await this.models.ListingFingerprintGuard.updateOne(
+      { listingId: fingerprint.listingId },
+      {
+        $set: {
+          ownerId: fingerprint.ownerId,
+          category: fingerprint.category,
+          normalizedAddressHash: fingerprint.normalizedAddressHash,
+          contentFingerprintHash: fingerprint.contentFingerprintHash,
+          unitFingerprintHash: fingerprint.unitFingerprintHash,
+        },
+        $setOnInsert: { listingId: fingerprint.listingId },
+      },
+      { upsert: true, session },
+    );
+    return {
+      exactFingerprintMatches: 0,
+      recentSubmissionAttemptsLastHour: 0,
+      ...(previousFingerprint
+        ? {
+            previousFingerprint: {
+              listingId: previousFingerprint.listingId,
+              ownerId: previousFingerprint.ownerId,
+              category: previousFingerprint.category,
+              normalizedAddressHash: previousFingerprint.normalizedAddressHash,
+              contentFingerprintHash: previousFingerprint.contentFingerprintHash,
+              unitFingerprintHash: previousFingerprint.unitFingerprintHash,
+              createdAt: previousFingerprint.createdAt,
+            },
+          }
+        : {}),
+    };
+  }
+
+  private async restorePreviousListingFingerprint(
+    revision: Pick<PendingListingRevisionDocument, 'previousFingerprint'>,
+    session: mongoose.ClientSession,
+  ) {
+    if (!revision.previousFingerprint) return;
+    await this.models.ListingFingerprintGuard.updateOne(
+      { listingId: revision.previousFingerprint.listingId },
+      {
+        $set: {
+          ownerId: revision.previousFingerprint.ownerId,
+          category: revision.previousFingerprint.category,
+          normalizedAddressHash: revision.previousFingerprint.normalizedAddressHash,
+          contentFingerprintHash: revision.previousFingerprint.contentFingerprintHash,
+          unitFingerprintHash: revision.previousFingerprint.unitFingerprintHash,
+        },
+        $setOnInsert: { listingId: revision.previousFingerprint.listingId },
+      },
+      { upsert: true, session },
+    );
+  }
+
   private async withRetryableTransaction<T>(work: (session: mongoose.ClientSession) => Promise<T>) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const session = await mongoose.startSession();
@@ -1877,6 +2063,7 @@ const toStoredPendingRevision = (
   ...(record.checkResult ? { checkResult: record.checkResult } : {}),
   reasonCodes: record.reasonCodes as AutomatedListingCheckReasonCode[],
   messages: record.messages,
+  ...(record.previousFingerprint ? { previousFingerprint: record.previousFingerprint } : {}),
   submittedAt: record.submittedAt,
   updatedAt: record.updatedAt,
   ...(record.supersededAt ? { supersededAt: record.supersededAt } : {}),
@@ -1987,10 +2174,16 @@ const editResult = (input: {
   updatedAt: input.listing.updatedAt.toISOString(),
 });
 
+const auditChangedFields = (fields: ListingEditSubmitResult['changedFields']) =>
+  fields.slice(0, 80).map((field) => ({
+    path: field.path,
+    classification: field.classification,
+  }));
+
 const encodeReviewCursor = (listing: StoredListing) =>
   Buffer.from(
     JSON.stringify({
-      submittedAt: (listing.submittedAt ?? listing.updatedAt).toISOString(),
+      submittedAt: reviewSubmittedAt(listing).toISOString(),
       id: listing.id,
     }),
     'utf8',
@@ -2015,6 +2208,11 @@ const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string }
   }
   throw new InvalidReviewCursorError();
 };
+
+const reviewSubmittedAt = (listing: StoredListing) =>
+  listing.pendingRevision?.status === 'manual_review'
+    ? listing.pendingRevision.submittedAt
+    : (listing.submittedAt ?? listing.updatedAt);
 
 const locationIndexFields = (draft: ListingDraftData): PropertyDocument['location'] => {
   const coordinates = draft.location?.approximateGeo

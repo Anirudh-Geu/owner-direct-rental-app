@@ -265,29 +265,74 @@ export class InMemoryListingRepository implements ListingRepository {
         category: input.category,
         draft: input.draft,
       };
-      const check = await input.checkProvider.run({
-        listing: {
-          ...toRequiredFieldSource(proposal, {
-            publisherDeclarationAccepted: true,
-            termsAccepted: true,
-            guidedPhotoLabels: readyMedia
-              .map((asset) => asset.guidedLabel)
-              .filter(Boolean) as string[],
-          }),
-          id: current.id,
-          ownerId: current.ownerId,
-          version: current.version,
-          status: current.status,
+      const priorAttempts = this.attempts.filter(
+        (attempt) =>
+          attempt.ownerId === input.ownerId &&
+          attempt.createdAt.getTime() >= now.getTime() - 60 * 60 * 1000,
+      ).length;
+      this.attempts.push({ ownerId: input.ownerId, createdAt: now });
+      const listingForCheck = {
+        ...toRequiredFieldSource(proposal, {
+          publisherDeclarationAccepted: true,
+          termsAccepted: true,
+          guidedPhotoLabels: readyMedia
+            .map((asset) => asset.guidedLabel)
+            .filter(Boolean) as string[],
+        }),
+        id: current.id,
+        ownerId: current.ownerId,
+        version: current.version,
+        status: current.status,
+      };
+      const mediaForCheck = readyMedia.map((asset) => ({
+        id: asset.id,
+        ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+        width: asset.width,
+        height: asset.height,
+        bytes: asset.bytes,
+      }));
+      const preliminaryCheck = await input.checkProvider.run({
+        listing: listingForCheck,
+        media: mediaForCheck,
+        duplicateSignals: {
+          exactFingerprintMatches: 0,
+          recentSubmissionAttemptsLastHour: priorAttempts,
         },
-        media: readyMedia.map((asset) => ({
-          id: asset.id,
-          ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
-          width: asset.width,
-          height: asset.height,
-          bytes: asset.bytes,
-        })),
-        duplicateSignals: { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 },
       });
+      let exactFingerprintMatches = 0;
+      let previousFingerprint: ListingFingerprintParts | undefined;
+      if (preliminaryCheck.decision !== 'changes_required') {
+        const fingerprint = fingerprintForListing(proposal, now, input.fingerprintPepper);
+        exactFingerprintMatches = this.fingerprints.filter(
+          (storedFingerprint) =>
+            storedFingerprint.listingId !== current.id &&
+            storedFingerprint.normalizedAddressHash === fingerprint.normalizedAddressHash &&
+            storedFingerprint.contentFingerprintHash === fingerprint.contentFingerprintHash &&
+            storedFingerprint.unitFingerprintHash === fingerprint.unitFingerprintHash,
+        ).length;
+        if (exactFingerprintMatches === 0) {
+          const existingIndex = this.fingerprints.findIndex(
+            (storedFingerprint) => storedFingerprint.listingId === current.id,
+          );
+          if (existingIndex >= 0) {
+            previousFingerprint = this.fingerprints[existingIndex];
+            this.fingerprints[existingIndex] = fingerprint;
+          } else {
+            this.fingerprints.push(fingerprint);
+          }
+        }
+      }
+      const check =
+        preliminaryCheck.decision === 'changes_required'
+          ? preliminaryCheck
+          : await input.checkProvider.run({
+              listing: listingForCheck,
+              media: mediaForCheck,
+              duplicateSignals: {
+                exactFingerprintMatches,
+                recentSubmissionAttemptsLastHour: priorAttempts,
+              },
+            });
       const revisionId = opaqueId();
       const checkRunId = opaqueId();
       this.checks.set(checkRunId, {
@@ -319,6 +364,7 @@ export class InMemoryListingRepository implements ListingRepository {
         checkResult: check.decision,
         reasonCodes: check.reasonCodes,
         messages: check.messages,
+        ...(previousFingerprint ? { previousFingerprint } : {}),
         submittedAt: now,
         updatedAt: now,
       };
@@ -403,7 +449,7 @@ export class InMemoryListingRepository implements ListingRepository {
     }
     const now = new Date();
     const { pendingRevision, ...withoutPending } = current;
-    void pendingRevision;
+    this.restorePreviousFingerprint(pendingRevision);
     const updated = { ...withoutPending, version: current.version + 1, updatedAt: now };
     this.listings.set(current.id, updated);
     this.audits.push({
@@ -769,6 +815,9 @@ export class InMemoryListingRepository implements ListingRepository {
       const now = new Date();
       const toStatus = statusForDecision(input.decision);
       const isMaterialEditReview = current.status === 'live' && current.pendingRevision;
+      if (isMaterialEditReview && input.decision !== 'approve') {
+        this.restorePreviousFingerprint(current.pendingRevision!);
+      }
       const nextPendingRevision =
         isMaterialEditReview && input.decision !== 'approve'
           ? {
@@ -913,6 +962,18 @@ export class InMemoryListingRepository implements ListingRepository {
         .filter((event) => event.propertyId === listing.id)
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
     };
+  }
+
+  private restorePreviousFingerprint(revision: StoredPendingListingRevision) {
+    if (!revision.previousFingerprint) return;
+    const existingIndex = this.fingerprints.findIndex(
+      (storedFingerprint) => storedFingerprint.listingId === revision.previousFingerprint!.listingId,
+    );
+    if (existingIndex >= 0) {
+      this.fingerprints[existingIndex] = revision.previousFingerprint;
+    } else {
+      this.fingerprints.push(revision.previousFingerprint);
+    }
   }
 }
 
