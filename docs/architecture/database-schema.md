@@ -18,6 +18,7 @@ Owner-Direct Rental Marketplace
 - Phase 3C implements private listing submission from `draft` through deterministic automated checks to `live` or `manual_review`. It stores no fabricated risk scores and performs no AI, OCR, computer-vision, or external moderation checks.
 - Phase 3E implements admin review decisions for initial submissions in `manual_review`. Decisions are idempotent, optimistic-version checked, audited, and transactionally persisted with the listing state change.
 - Phase 3F implements live listing edits by preserving the approved live representation in `properties.draft` and storing at most one active embedded `pendingRevision` for material edits awaiting checks or review.
+- Phase 4 public discovery projects only approved `live` `properties.draft` data. Pending revisions remain private until approved and are never used for public search/detail/map results.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -274,6 +275,11 @@ Indexes:
 - `{ status: 1, category: 1, "location.citySlug": 1, "details.availabilityDate": 1 }`
 - `{ status: 1, "location.citySlug": 1, "cost.baseRent": 1 }`
 - `{ status: 1, "location.citySlug": 1, "cost.estimatedBeforeMoveIn": 1 }`
+- `{ status: 1, updatedAt: -1, _id: -1 }`
+- `{ status: 1, updatedAt: 1, _id: 1 }`
+- `{ status: 1, "draft.cost.baseRentRupees": 1, updatedAt: -1, _id: -1 }`
+- `{ status: 1, "draft.details.availabilityDate": 1, updatedAt: -1, _id: -1 }`
+- `{ status: 1, "draft.amenities": 1, updatedAt: -1, _id: -1 }`
 - `{ status: 1, "freshness.lastConfirmedAt": -1 }`
 - `{ ownerId: 1, status: 1, updatedAt: -1 }`
 - `{ status: 1, category: 1, submittedAt: 1, _id: 1 }`
@@ -286,9 +292,9 @@ Indexes:
 - `{ "pendingRevision.status": 1, "pendingRevision.category": 1, "pendingRevision.submittedAt": -1, _id: -1 }`
 - `{ _id: 1, ownerId: 1, "pendingRevision.id": 1 }`
 - `{ "location.addressNormalizedHash": 1 }`
-- Text `{ title: "text", description: "text", "location.locality": "text", amenities: "text" }`
+- Text `public_listing_text` over `draft.title`, `draft.description`, `draft.amenities`, `location.city`, `location.locality`, `location.state`, and `draft.location.publicLocationLabel`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. `proposedFingerprint` and `previousFingerprint` are internal HMAC guard material: approval applies the proposed guard or removes the listing's stale old guard when another listing already owns the approved duplicate fingerprint, while cancellation/rejection/request-changes restore or retain the approved live guard. These fields are not returned in owner/admin DTOs or audit metadata.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/state/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. Phase 4 public search/map/detail queries read only `status=live` records and the current approved `draft`; pending revisions, exact/private address fields, owner IDs, fingerprints, moderation notes, and internal evidence are not returned. `proposedFingerprint` and `previousFingerprint` are internal HMAC guard material: approval applies the proposed guard or removes the listing's stale old guard when another listing already owns the approved duplicate fingerprint, while cancellation/rejection/request-changes restore or retain the approved live guard. These fields are not returned in owner/admin/public DTOs or audit metadata.
 
 ### 3.6 `publisherDeclarations`
 
@@ -540,11 +546,60 @@ Successful provider deletion is finalized in one MongoDB transaction with the me
 
 ### 3.11 `favorites`
 
-Indexes: unique `{ userId: 1, propertyId: 1 }`, `{ userId: 1, createdAt: -1 }`, `{ propertyId: 1 }`
+Phase 4 seeker saved-listing records.
+
+```ts
+{
+  _id: ObjectId,
+  userId: ObjectId | string,
+  listingId: ObjectId | string,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: unique `{ userId: 1, listingId: 1 }`, `{ userId: 1, createdAt: -1, _id: -1 }`, `{ listingId: 1, createdAt: -1 }`
+
+Favorites are not a public-access bypass. Listing joins always re-check `properties.status=live`; hidden/non-live favorites are returned to the owner seeker as hidden rows without public listing data.
 
 ### 3.12 `savedSearches`
 
-Indexes: `{ userId: 1, status: 1, updatedAt: -1 }`, `{ status: 1, alertCadence: 1, lastEvaluatedAt: 1 }`, `{ "query.citySlug": 1, status: 1 }`
+Phase 4 seeker saved search records. Alert delivery is deferred.
+
+```ts
+{
+  _id: ObjectId,
+  userId: ObjectId | string,
+  name: string,
+  filters: {
+    city?: string,
+    locality?: string,
+    state?: string,
+    category?: ListingCategory,
+    minRent?: number,
+    maxRent?: number,
+    amenities?: string[],
+    furnishing?: "unfurnished" | "semi_furnished" | "furnished",
+    tenantPreference?: string[],
+    availableOnOrBefore?: string,
+    bhk?: number,
+    minAvailableBeds?: number,
+    roomAvailable?: boolean,
+    bedAvailable?: boolean,
+    unitAvailable?: boolean,
+    publisherType?: "owner" | "pg_manager",
+    zeroBrokerageOnly?: boolean,
+    q?: string
+  },
+  version: number,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: `{ userId: 1, updatedAt: -1, _id: -1 }`
+
+Saved searches are limited to 25 per seeker in service logic. Updates use optimistic `version` matching; deletes are idempotent and ownership-scoped.
 
 ### 3.13 `contactRequests`
 

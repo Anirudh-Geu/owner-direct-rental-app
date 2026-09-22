@@ -9,6 +9,7 @@ import { MongooseListingRepository } from './listings/mongooseRepository.js';
 import { CloudinaryMediaProvider } from './media/cloudinaryProvider.js';
 import { FakeMediaProvider } from './media/fakeProvider.js';
 import { MongooseMediaRepository } from './media/mongooseRepository.js';
+import { MongooseDiscoveryRepository } from './discovery/mongooseRepository.js';
 
 const env = parseEnvironment(process.env);
 const auth =
@@ -29,6 +30,7 @@ const app = createApp(
   new MongooseListingRepository(),
   new MongooseMediaRepository(),
   mediaProvider,
+  new MongooseDiscoveryRepository(),
 );
 await connectDatabase(env.MONGODB_URI);
 const server = app.listen(env.API_PORT, () =>

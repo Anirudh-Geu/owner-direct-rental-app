@@ -6,6 +6,8 @@ import type {
   ListingRequiredFieldSource,
   ListingState,
   ListingSubmissionResult,
+  PublicListingQuery,
+  PublicMapQuery,
 } from '@rental/contracts';
 import { opaqueId } from '../auth/hash.js';
 import type { MediaRepository } from '../media/repository.js';
@@ -25,7 +27,7 @@ import type {
   StoredListing,
   StoredPendingListingRevision,
 } from './repository.js';
-import { InvalidReviewCursorError } from './repository.js';
+import { InvalidPublicListingCursorError, InvalidReviewCursorError } from './repository.js';
 
 export class InMemoryListingRepository implements ListingRepository {
   private readonly listings = new Map<string, StoredListing>();
@@ -87,6 +89,43 @@ export class InMemoryListingRepository implements ListingRepository {
 
   async findListingById(id: string) {
     return this.listings.get(id) ?? null;
+  }
+
+  async findLivePublicListingById(id: string) {
+    const listing = this.listings.get(id);
+    return listing?.status === 'live' ? listing : null;
+  }
+
+  async listPublicListings(input: PublicListingQuery) {
+    const filtered = [...this.listings.values()]
+      .filter((listing) => listing.status === 'live')
+      .filter((listing) => matchesPublicFilters(listing, input))
+      .map((listing) => ({ listing, score: relevanceScore(listing, input.q) }))
+      .filter((entry) => input.sort !== 'relevance' || !input.q || entry.score > 0)
+      .sort((a, b) => comparePublicListings(a, b, input.sort));
+    const cursor = input.cursor ? decodePublicCursor(input.cursor) : undefined;
+    const page = cursor
+      ? filtered.filter((entry) => isAfterPublicCursor(entry, cursor, input.sort))
+      : filtered;
+    const limited = page.slice(0, input.limit);
+    const hasMore = page.length > input.limit;
+    const last = limited.at(-1);
+    return {
+      results: limited.map((entry) => entry.listing),
+      ...(hasMore && last ? { nextCursor: encodePublicCursor(last, input.sort) } : {}),
+    };
+  }
+
+  async listPublicMapListings(input: PublicMapQuery) {
+    return [...this.listings.values()]
+      .filter((listing) => listing.status === 'live')
+      .filter((listing) => Boolean(listing.draft.location?.approximateGeo))
+      .filter((listing) => matchesPublicFilters(listing, input))
+      .filter((listing) => matchesMapBounds(listing, input))
+      .sort((a, b) =>
+        comparePublicListings({ listing: a, score: 0 }, { listing: b, score: 0 }, 'newest'),
+      )
+      .slice(0, input.limit);
   }
 
   async findListingByCreateIdempotencyKey(ownerId: string, key: string) {
@@ -1132,3 +1171,209 @@ const toRequiredFieldSource = (
   }
   return source;
 };
+
+type PublicSortEntry = { listing: StoredListing; score: number };
+
+const matchesPublicFilters = (
+  listing: StoredListing,
+  input: Partial<PublicListingQuery & PublicMapQuery>,
+) => {
+  const draft = listing.draft;
+  const address = draft.location?.address;
+  if (input.city && normalize(address?.city) !== normalize(input.city)) return false;
+  if (input.locality && normalize(address?.locality) !== normalize(input.locality)) return false;
+  if (input.state && normalize(address?.state) !== normalize(input.state)) return false;
+  if (input.category && listing.category !== input.category) return false;
+  const rent = draft.cost?.baseRentRupees;
+  if (input.minRent !== undefined && (rent === undefined || rent < input.minRent)) return false;
+  if (input.maxRent !== undefined && (rent === undefined || rent > input.maxRent)) return false;
+  if (input.amenities?.length && !containsAll(draft.amenities, input.amenities)) return false;
+  if (input.furnishing && draft.details?.furnishing !== input.furnishing) return false;
+  if (
+    input.tenantPreference?.length &&
+    !containsAny(draft.policies?.tenantPreference, input.tenantPreference)
+  ) {
+    return false;
+  }
+  if (
+    input.availableOnOrBefore &&
+    (!draft.details?.availabilityDate ||
+      Date.parse(draft.details.availabilityDate) > Date.parse(input.availableOnOrBefore))
+  ) {
+    return false;
+  }
+  if (input.bhk !== undefined && draft.details?.bhk !== input.bhk) return false;
+  if (
+    input.minAvailableBeds !== undefined &&
+    (draft.details?.availableBeds === undefined ||
+      draft.details.availableBeds < input.minAvailableBeds)
+  ) {
+    return false;
+  }
+  if (input.roomAvailable !== undefined && draft.details?.roomAvailable !== input.roomAvailable) {
+    return false;
+  }
+  if (input.bedAvailable !== undefined && draft.details?.bedAvailable !== input.bedAvailable) {
+    return false;
+  }
+  if (input.unitAvailable !== undefined && draft.details?.unitAvailable !== input.unitAvailable) {
+    return false;
+  }
+  if (input.publisherType && publisherTypeFor(listing) !== input.publisherType) return false;
+  if (input.zeroBrokerageOnly && draft.zeroBrokerageClaimed !== true) return false;
+  if (input.q && relevanceScore(listing, input.q) <= 0) return false;
+  return true;
+};
+
+const matchesMapBounds = (listing: StoredListing, input: PublicMapQuery) => {
+  const point = listing.draft.location?.approximateGeo;
+  if (!point) return false;
+  if (
+    input.north !== undefined &&
+    input.south !== undefined &&
+    input.east !== undefined &&
+    input.west !== undefined
+  ) {
+    const latitudeOk = point.latitude <= input.north && point.latitude >= input.south;
+    const longitudeOk =
+      input.west <= input.east
+        ? point.longitude >= input.west && point.longitude <= input.east
+        : point.longitude >= input.west || point.longitude <= input.east;
+    if (!latitudeOk || !longitudeOk) return false;
+  }
+  if (
+    input.latitude !== undefined &&
+    input.longitude !== undefined &&
+    input.radiusKm !== undefined &&
+    distanceKm(input.latitude, input.longitude, point.latitude, point.longitude) > input.radiusKm
+  ) {
+    return false;
+  }
+  return true;
+};
+
+const relevanceScore = (listing: StoredListing, query: string | undefined) => {
+  if (!query) return 0;
+  const haystack = [
+    listing.draft.title,
+    listing.draft.description,
+    listing.draft.location?.publicLocationLabel,
+    listing.draft.location?.address?.city,
+    listing.draft.location?.address?.locality,
+    ...(listing.draft.amenities ?? []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .reduce((score, token) => score + (haystack.includes(token) ? 1 : 0), 0);
+};
+
+const comparePublicListings = (
+  a: PublicSortEntry,
+  b: PublicSortEntry,
+  order: PublicListingQuery['sort'],
+) => {
+  if (order === 'relevance') {
+    const score = b.score - a.score;
+    if (score !== 0) return score;
+  }
+  const timeA = publicSortDate(a.listing).getTime();
+  const timeB = publicSortDate(b.listing).getTime();
+  const time = order === 'oldest' ? timeA - timeB : timeB - timeA;
+  return time || a.listing.id.localeCompare(b.listing.id) * (order === 'oldest' ? 1 : -1);
+};
+
+const publicSortDate = (listing: StoredListing) => listing.updatedAt ?? listing.liveAt ?? listing.createdAt;
+
+const encodePublicCursor = (entry: PublicSortEntry, sort: PublicListingQuery['sort']) =>
+  Buffer.from(
+    JSON.stringify({
+      v: 1,
+      sort,
+      updatedAt: publicSortDate(entry.listing).toISOString(),
+      id: entry.listing.id,
+      score: entry.score,
+    }),
+    'utf8',
+  ).toString('base64url');
+
+const decodePublicCursor = (
+  cursor: string,
+): { sort: PublicListingQuery['sort']; updatedAt: string; id: string; score: number } => {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v?: unknown;
+      sort?: unknown;
+      updatedAt?: unknown;
+      id?: unknown;
+      score?: unknown;
+    };
+    if (
+      parsed.v === 1 &&
+      (parsed.sort === 'newest' || parsed.sort === 'oldest' || parsed.sort === 'relevance') &&
+      typeof parsed.updatedAt === 'string' &&
+      Number.isFinite(Date.parse(parsed.updatedAt)) &&
+      typeof parsed.id === 'string' &&
+      /^[A-Za-z0-9._:-]+$/.test(parsed.id) &&
+      typeof parsed.score === 'number'
+    ) {
+      return {
+        sort: parsed.sort,
+        updatedAt: parsed.updatedAt,
+        id: parsed.id,
+        score: parsed.score,
+      };
+    }
+  } catch {
+    throw new InvalidPublicListingCursorError();
+  }
+  throw new InvalidPublicListingCursorError();
+};
+
+const isAfterPublicCursor = (
+  entry: PublicSortEntry,
+  cursor: ReturnType<typeof decodePublicCursor>,
+  order: PublicListingQuery['sort'],
+) => {
+  if (cursor.sort !== order) throw new InvalidPublicListingCursorError();
+  if (order === 'relevance' && entry.score !== cursor.score) return entry.score < cursor.score;
+  const value = publicSortDate(entry.listing).toISOString();
+  if (order === 'oldest') {
+    return value > cursor.updatedAt || (value === cursor.updatedAt && entry.listing.id > cursor.id);
+  }
+  return value < cursor.updatedAt || (value === cursor.updatedAt && entry.listing.id < cursor.id);
+};
+
+const publisherTypeFor = (listing: StoredListing) =>
+  listing.publisherRole === 'pg_manager' ? 'pg_manager' : 'owner';
+
+const normalize = (value: string | undefined) => value?.trim().toLowerCase();
+
+const containsAll = (values: string[] | undefined, expected: string[]) => {
+  const normalized = new Set((values ?? []).map((value) => normalize(value)));
+  return expected.every((value) => normalized.has(normalize(value)));
+};
+
+const containsAny = (values: string[] | undefined, expected: string[]) => {
+  const normalized = new Set((values ?? []).map((value) => normalize(value)));
+  return expected.some((value) => normalized.has(normalize(value)));
+};
+
+const distanceKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
+  const radius = 6371;
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  return radius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+};
+
+const toRadians = (degrees: number) => (degrees * Math.PI) / 180;

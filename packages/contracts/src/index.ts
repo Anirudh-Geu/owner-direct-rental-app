@@ -625,33 +625,97 @@ export const MissingFieldSchema = z
   .strict();
 export type MissingField = z.infer<typeof MissingFieldSchema>;
 
+export const PublicCostDtoSchema = z
+  .object({
+    baseRentRupees: RupeesSchema.optional(),
+    depositRupees: RupeesSchema.optional(),
+    maintenanceRupees: RupeesSchema.optional(),
+    mealChargeRupees: RupeesSchema.optional(),
+    electricityMethod: ListingCostDraftSchema.shape.electricityMethod.optional(),
+    electricityFixedRupees: RupeesSchema.optional(),
+    waterRupees: RupeesSchema.optional(),
+    wifiRupees: RupeesSchema.optional(),
+    otherRecurringCharges: z.array(RecurringChargeDraftSchema).max(12).optional(),
+    currency: z.literal('INR'),
+  })
+  .strict();
+export type PublicCostDto = z.infer<typeof PublicCostDtoSchema>;
+
+export const PublicLocationDtoSchema = z
+  .object({
+    city: z.string().optional(),
+    locality: z.string().optional(),
+    state: z.string().optional(),
+    publicLocationLabel: z.string().optional(),
+    approximateGeo: GeoPointSchema.pick({ latitude: true, longitude: true }).optional(),
+  })
+  .strict();
+export type PublicLocationDto = z.infer<typeof PublicLocationDtoSchema>;
+
+export const PublicListingDetailsDtoSchema = z
+  .object({
+    furnishing: ListingDetailsDraftSchema.shape.furnishing.optional(),
+    availabilityDate: z.string().datetime().optional(),
+    minimumStayMonths: z.number().int().min(0).max(120).optional(),
+    noticePeriodDays: z.number().int().min(0).max(365).optional(),
+    lockInMonths: z.number().int().min(0).max(120).optional(),
+    roomType: z.string().optional(),
+    sharingCount: z.number().int().min(1).max(20).optional(),
+    totalBeds: z.number().int().min(1).max(500).optional(),
+    availableBeds: z.number().int().min(0).max(500).optional(),
+    roomAvailable: z.boolean().optional(),
+    bedAvailable: z.boolean().optional(),
+    unitAvailable: z.boolean().optional(),
+    bhk: z.number().int().min(0).max(20).optional(),
+    roomCount: z.number().int().min(1).max(100).optional(),
+    bathroomCount: z.number().int().min(0).max(50).optional(),
+    sizeSqFt: z.number().int().min(20).max(100_000).optional(),
+    floor: z.number().int().min(-2).max(200).optional(),
+    totalFloors: z.number().int().min(0).max(200).optional(),
+    floorsInHouse: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+export type PublicListingDetailsDto = z.infer<typeof PublicListingDetailsDtoSchema>;
+
+export const PublicListingPoliciesDtoSchema = ListingPoliciesDraftSchema.pick({
+  genderPolicy: true,
+  tenantPreference: true,
+  familyBachelorPreference: true,
+  meals: true,
+  cooking: true,
+  smoking: true,
+  pets: true,
+  curfew: true,
+  visitorPolicy: true,
+  bathroomAccess: true,
+  kitchenSetup: true,
+  utilityChargingMethod: true,
+  parking: true,
+  houseRules: true,
+}).strict();
+export type PublicListingPoliciesDto = z.infer<typeof PublicListingPoliciesDtoSchema>;
+
+export const PublisherTypeSchema = z.enum(['owner', 'pg_manager']);
+export type PublisherType = z.infer<typeof PublisherTypeSchema>;
+
 export const PublicListingDtoSchema = z
   .object({
     id: z.string(),
     category: ListingCategorySchema,
-    status: ListingStateSchema,
+    status: z.literal('live'),
     title: z.string().optional(),
-    location: z
-      .object({
-        city: z.string().optional(),
-        locality: z.string().optional(),
-        publicLocationLabel: z.string().optional(),
-      })
-      .strict(),
-    cost: z
-      .object({
-        baseRentRupees: RupeesSchema.optional(),
-        depositRupees: RupeesSchema.optional(),
-        currency: z.literal('INR'),
-      })
-      .strict(),
-    trustSignals: z
-      .object({
-        selfDeclaredPublisherRole: PublisherRoleSchema,
-        phoneVerified: z.boolean(),
-        zeroBrokerageClaimed: z.boolean(),
-      })
-      .strict(),
+    description: z.string().optional(),
+    location: PublicLocationDtoSchema,
+    cost: PublicCostDtoSchema,
+    amenities: z.array(z.string()).max(80),
+    details: PublicListingDetailsDtoSchema,
+    policies: PublicListingPoliciesDtoSchema,
+    publisherType: PublisherTypeSchema,
+    zeroBrokerage: z.boolean(),
+    zeroBrokerageLabel: z.string(),
+    media: z.array(z.lazy(() => PublicMediaDtoSchema)).max(40).optional(),
+    coverPhoto: z.lazy(() => PublicMediaDtoSchema).optional(),
+    liveAt: z.string().datetime().optional(),
     version: z.number().int().min(1),
     updatedAt: z.string().datetime(),
   })
@@ -870,6 +934,202 @@ export const PublicMediaDtoSchema = z
   })
   .strict();
 export type PublicMediaDto = z.infer<typeof PublicMediaDtoSchema>;
+
+export const PublicListingSortSchema = z.enum(['newest', 'oldest', 'relevance']);
+export type PublicListingSort = z.infer<typeof PublicListingSortSchema>;
+
+const boundedSearchText = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[\p{L}\p{N}\s.,'&()/+-]+$/u, 'Search text contains unsupported characters');
+
+const normalizedStringList = z.preprocess((value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string') return value.split(',').map((item) => item.trim()).filter(Boolean);
+  return value;
+}, z.array(z.string().trim().min(1).max(80)).max(24));
+
+const BooleanQuerySchema = z.preprocess((value) => {
+  if (value === true || value === false) return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return value;
+}, z.boolean());
+
+const publicListingFilterShape = {
+  city: z.string().trim().min(1).max(80).optional(),
+  locality: z.string().trim().min(1).max(80).optional(),
+  state: z.string().trim().min(1).max(80).optional(),
+  category: ListingCategorySchema.optional(),
+  minRent: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  maxRent: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  amenities: normalizedStringList.optional(),
+  furnishing: ListingDetailsDraftSchema.shape.furnishing.optional(),
+  tenantPreference: normalizedStringList.optional(),
+  availableOnOrBefore: z.string().datetime().optional(),
+  bhk: z.coerce.number().int().min(0).max(20).optional(),
+  minAvailableBeds: z.coerce.number().int().min(1).max(500).optional(),
+  roomAvailable: BooleanQuerySchema.optional(),
+  bedAvailable: BooleanQuerySchema.optional(),
+  unitAvailable: BooleanQuerySchema.optional(),
+  publisherType: PublisherTypeSchema.optional(),
+  zeroBrokerageOnly: BooleanQuerySchema.optional(),
+  q: boundedSearchText.optional(),
+} as const;
+
+const refineRentRange = (
+  value: { minRent?: number | undefined; maxRent?: number | undefined },
+  context: z.RefinementCtx,
+) => {
+    if (
+      value.minRent !== undefined &&
+      value.maxRent !== undefined &&
+      value.minRent > value.maxRent
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['minRent'],
+        message: 'minRent cannot exceed maxRent',
+      });
+    }
+  };
+
+export const PublicListingFiltersSchema = z
+  .object(publicListingFilterShape)
+  .strict()
+  .superRefine(refineRentRange);
+export type PublicListingFilters = z.infer<typeof PublicListingFiltersSchema>;
+
+export const PublicListingQuerySchema = z.object(publicListingFilterShape).strict().extend({
+  sort: PublicListingSortSchema.default('newest'),
+  cursor: z.string().trim().min(1).max(600).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+}).superRefine(refineRentRange);
+export type PublicListingQuery = z.infer<typeof PublicListingQuerySchema>;
+
+const { q: publicMapQueryText, ...publicMapFilterShape } = publicListingFilterShape;
+void publicMapQueryText;
+
+export const PublicMapQuerySchema = z.object(publicMapFilterShape).strict().extend({
+  north: z.coerce.number().min(-90).max(90).optional(),
+  south: z.coerce.number().min(-90).max(90).optional(),
+  east: z.coerce.number().min(-180).max(180).optional(),
+  west: z.coerce.number().min(-180).max(180).optional(),
+  latitude: z.coerce.number().min(-90).max(90).optional(),
+  longitude: z.coerce.number().min(-180).max(180).optional(),
+  radiusKm: z.coerce.number().positive().max(25).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+}).superRefine((value, context) => {
+  refineRentRange(value, context);
+  const bboxFields = [value.north, value.south, value.east, value.west];
+  const hasAnyBox = bboxFields.some((item) => item !== undefined);
+  const hasAllBox = bboxFields.every((item) => item !== undefined);
+  if (hasAnyBox && !hasAllBox) {
+    context.addIssue({ code: 'custom', path: ['north'], message: 'Bounding boxes require north, south, east and west' });
+  }
+  if (hasAllBox && value.north! <= value.south!) {
+    context.addIssue({ code: 'custom', path: ['north'], message: 'north must be greater than south' });
+  }
+  const hasNearby = value.latitude !== undefined || value.longitude !== undefined || value.radiusKm !== undefined;
+  if (hasNearby && (value.latitude === undefined || value.longitude === undefined || value.radiusKm === undefined)) {
+    context.addIssue({ code: 'custom', path: ['latitude'], message: 'Nearby search requires latitude, longitude and radiusKm' });
+  }
+});
+export type PublicMapQuery = z.infer<typeof PublicMapQuerySchema>;
+
+export const PublicListingListResponseSchema = z
+  .object({
+    results: z.array(PublicListingDtoSchema),
+    nextCursor: z.string().optional(),
+    appliedFilters: PublicListingFiltersSchema,
+  })
+  .strict();
+export type PublicListingListResponse = z.infer<typeof PublicListingListResponseSchema>;
+
+export const PublicListingDetailResponseSchema = z
+  .object({ listing: PublicListingDtoSchema.extend({ media: z.array(PublicMediaDtoSchema) }) })
+  .strict();
+export type PublicListingDetailResponse = z.infer<typeof PublicListingDetailResponseSchema>;
+
+export const PublicListingMediaResponseSchema = z
+  .object({ results: z.array(PublicMediaDtoSchema), coverPhoto: PublicMediaDtoSchema.optional() })
+  .strict();
+export type PublicListingMediaResponse = z.infer<typeof PublicListingMediaResponseSchema>;
+
+export const PublicMapPointDtoSchema = z
+  .object({
+    listingId: z.string(),
+    category: ListingCategorySchema,
+    title: z.string().optional(),
+    location: PublicLocationDtoSchema.required({ approximateGeo: true }),
+    rentRupees: RupeesSchema.optional(),
+    publisherType: PublisherTypeSchema,
+    zeroBrokerage: z.boolean(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type PublicMapPointDto = z.infer<typeof PublicMapPointDtoSchema>;
+
+export const PublicMapResponseSchema = z
+  .object({ results: z.array(PublicMapPointDtoSchema), appliedFilters: PublicListingFiltersSchema })
+  .strict();
+export type PublicMapResponse = z.infer<typeof PublicMapResponseSchema>;
+
+export const FavoriteListingDtoSchema = z
+  .object({
+    id: z.string(),
+    listingId: z.string(),
+    listing: PublicListingDtoSchema.nullable(),
+    hidden: z.boolean(),
+    hiddenReason: z.literal('not_live').optional(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type FavoriteListingDto = z.infer<typeof FavoriteListingDtoSchema>;
+
+export const FavoritesListResponseSchema = z
+  .object({ results: z.array(FavoriteListingDtoSchema), nextCursor: z.string().optional() })
+  .strict();
+export type FavoritesListResponse = z.infer<typeof FavoritesListResponseSchema>;
+
+export const SavedSearchCreateRequestSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    filters: PublicListingFiltersSchema,
+  })
+  .strict();
+export type SavedSearchCreateRequest = z.infer<typeof SavedSearchCreateRequestSchema>;
+
+export const SavedSearchPatchRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    name: z.string().trim().min(1).max(80).optional(),
+    filters: PublicListingFiltersSchema.optional(),
+  })
+  .strict()
+  .refine((value) => value.name !== undefined || value.filters !== undefined, {
+    message: 'At least one saved-search field is required',
+  });
+export type SavedSearchPatchRequest = z.infer<typeof SavedSearchPatchRequestSchema>;
+
+export const SavedSearchDtoSchema = z
+  .object({
+    id: z.string(),
+    name: z.string(),
+    filters: PublicListingFiltersSchema,
+    version: z.number().int().min(1),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type SavedSearchDto = z.infer<typeof SavedSearchDtoSchema>;
+
+export const SavedSearchListResponseSchema = z
+  .object({ results: z.array(SavedSearchDtoSchema), limit: z.number().int().min(1) })
+  .strict();
+export type SavedSearchListResponse = z.infer<typeof SavedSearchListResponseSchema>;
 
 export const AdminMediaDtoSchema = OwnerMediaDtoSchema.extend({
   provider: MediaProviderSchema,

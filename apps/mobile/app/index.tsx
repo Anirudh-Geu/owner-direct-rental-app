@@ -151,6 +151,7 @@ export default function Home() {
         {text.title}
       </Text>
       <Text style={styles.subtitle}>{text.subtitle}</Text>
+      <PrimaryButton title={translations[locale].discovery.explore} busy={busy} onPress={() => router.push('/explore' as never)} />
       <Segmented
         label={text.language}
         values={[
@@ -236,6 +237,7 @@ function Settings({
   onCreateListing: () => void;
 }) {
   const canPost = user.activeRole === 'owner' || user.activeRole === 'pg_manager';
+  const discoveryText = translations[user.language].discovery;
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <Text accessibilityRole="header" style={styles.title}>
@@ -248,6 +250,9 @@ function Settings({
       <Info label={text.activeRole} value={roleLabel(text, user.activeRole)} />
       <Info label={text.marketingConsent} value={text.off} />
       {canPost && <OwnerEditStatus text={text} listings={listings} />}
+      <PrimaryButton title={discoveryText.explore} busy={busy} onPress={() => router.push('/explore' as never)} />
+      <PrimaryButton title={discoveryText.favorites} busy={busy} onPress={() => router.push('/favorites' as never)} />
+      <PrimaryButton title={discoveryText.savedSearches} busy={busy} onPress={() => router.push('/saved-searches' as never)} />
       <View style={styles.row}>
         {roles.map((item) => (
           <Pressable key={item} accessibilityRole="button" onPress={() => onRole(item)} style={[styles.choice, item === user.activeRole && styles.choiceSelected]}>

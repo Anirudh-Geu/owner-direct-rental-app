@@ -14,6 +14,8 @@ import type {
   ListingDraftUpdateRequest,
   ListingSubmissionResult,
   ListingState,
+  PublicListingQuery,
+  PublicMapQuery,
   PublisherRole,
 } from '@rental/contracts';
 
@@ -174,6 +176,13 @@ export class InvalidReviewCursorError extends Error {
   }
 }
 
+export class InvalidPublicListingCursorError extends Error {
+  constructor() {
+    super('Public listing cursor is invalid');
+    this.name = 'InvalidPublicListingCursorError';
+  }
+}
+
 export type ListingPatchData = Omit<ListingDraftUpdateRequest, 'version' | 'targetStatus'>;
 
 export type ListingDraftUpdateFailureReason =
@@ -255,6 +264,12 @@ export interface ListingRepository {
     input: Omit<StoredListing, 'id' | 'createdAt' | 'updatedAt'>,
   ): Promise<StoredListing>;
   findListingById(id: string): Promise<StoredListing | null>;
+  findLivePublicListingById(id: string): Promise<StoredListing | null>;
+  listPublicListings(input: PublicListingQuery): Promise<{
+    results: StoredListing[];
+    nextCursor?: string;
+  }>;
+  listPublicMapListings(input: PublicMapQuery): Promise<StoredListing[]>;
   findListingByCreateIdempotencyKey(ownerId: string, key: string): Promise<StoredListing | null>;
   listListingsForOwner(ownerId: string): Promise<StoredListing[]>;
   updateListingDraft(input: {

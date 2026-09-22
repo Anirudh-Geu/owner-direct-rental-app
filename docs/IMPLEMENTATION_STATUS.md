@@ -1,6 +1,6 @@
 # Implementation Status
 
-Updated: 2026-09-21
+Updated: 2026-09-23
 
 ## Phase 1 completion checklist
 
@@ -32,7 +32,7 @@ Phase 2 validation ran successfully on 2026-09-11: frozen install, lint, typeche
 - Public onboarding, wait-list, support, grievance, and deletion submission APIs/forms are not implemented; pages explain their current availability without simulating submission.
 - Legal text is deliberately brief and provisional pending professional review.
 - Redis is available locally for future scale/queues but is not connected by Phase 1 runtime code.
-- Workers, provider integrations beyond Cloudinary media, public search, and public listing detail remain later backlog phases.
+- Workers, provider integrations beyond Cloudinary media, and later marketplace workflows remain later backlog phases.
 - Current Expo SDK 55 was installed and physically validated on Android after Phase 2. Expo/store compatibility must still be revalidated again before store submission.
 
 ## Recommended Phase 2 scope
@@ -157,6 +157,24 @@ Phase 3F adds safe owner/PG-manager edits for existing live listings. It does no
 
 Explicitly not implemented in Phase 3F: editing live guided photos, full owner dashboard/list management, pause, renew, mark-rented, republish, public listing/search/map/detail/media routes, reports, appeals, chat, payments, notifications, Google Maps integration, ownership/property-control/identity/Aadhaar/registry/lease/bill/tax/authorization-document uploads, production admin MFA/session hardening, and production deployment/provider configuration.
 
+## Phase 4 implementation status
+
+Phase 4 adds public discovery/search/map/detail plus seeker favorites and saved searches. It does not add chat, visits, payments, alerts, reports, owner dashboard operations, production deployment, or any document/property-proof workflow.
+
+- [x] Public listing projection is a dedicated allow-listed mapper for authoritative `live` listings only. It exposes listing ID, category, title/description with contact-text redaction, public location label, city/locality/state, approximate coordinates, public costs, amenities, details, safe policies, availability fields, ready media URLs, publisher type, zero-brokerage label, live timestamp, and updated timestamp.
+- [x] Public DTOs never include exact/private address lines, postal code, precise coordinates beyond the stored approximate point, owner IDs, actor IDs, phone/contact details, fingerprints, duplicate signals, provider asset/public IDs, session/auth data, audit events, moderation notes, pending revisions, trust/fraud internals, or unpublished drafts.
+- [x] Public APIs are implemented under `/api/v1`: `GET /listings/discover`, `GET /listings/search`, `GET /listings/:id/public`, `GET /listings/:id/public/media`, and `GET /listings/map`.
+- [x] Search supports strict Zod validation, bounded page sizes, opaque cursor pagination, deterministic newest/oldest/relevance ordering, text search without user regexes, safe malformed cursor/filter errors, and database-side Mongo predicates/indexes for city, locality, state, category, rent bounds, amenities, furnishing, tenant preference, availability date, BHK, bed/room/unit availability, publisher type, zero-brokerage, and query text.
+- [x] Map discovery uses only `location.approximatePoint`, supports bounding boxes including antimeridian-spanning boxes, bounded nearby radius queries up to 25 km, longitude/latitude validation, and bounded result counts. No paid geocoder or external maps provider is called in Phase 4.
+- [x] Public listing detail/media return ordered `ready` media only, guided labels, cover photo selection, safe availability, zero-brokerage label, publisher type, and related public metadata. Non-live listings return 404 from discovery, search, map, detail, and media.
+- [x] Authenticated seeker favorites are implemented at `POST /me/favorites/:listingId`, `DELETE /me/favorites/:listingId`, and `GET /me/favorites` with idempotent add/remove behavior, unique user/listing persistence, bounded cursor pagination, cross-user isolation, and hidden favorite rows when a saved listing is no longer live.
+- [x] Authenticated seeker saved searches are implemented at `POST /me/saved-searches`, `GET /me/saved-searches`, `PATCH /me/saved-searches/:id`, and `DELETE /me/saved-searches/:id` with strict reusable filter schema, user ownership, a 25-search per-user limit, normalized persisted filters, optimistic versioning, idempotent deletion, and timestamps. Notification delivery is intentionally deferred.
+- [x] Mongo persistence adds public discovery/search indexes on `properties`, plus `favorites` and `savedSearches` collections with uniqueness, ordering, and ownership indexes. Mongo replica-set tests cover public live querying, approximate map querying, favorite uniqueness, saved-search optimistic updates, and required indexes.
+- [x] Mobile adds Explore, list/map discovery view, filters, search, paginated result cards, pull-to-refresh, loading/empty/error states, listing detail with photo gallery and safe location, favorite/unfavorite, Favorites, and Saved searches screens with English/Hindi strings and accessible touch targets. No native map package was added; the map view remains a provider-free approximate coordinate list so non-map discovery works without Google Maps configuration.
+- [x] Tests cover live-only visibility, draft/manual-review exclusion, exact-address/owner privacy, supported filter combinations, text search, malformed cursor rejection, bounding-box/nearby map queries, favorite replay/hidden-listing behavior, saved-search ownership/version/deletion behavior, and Mongo parity for critical persistence/index behavior.
+
+Deferred from Phase 4: saved-search push/email/SMS alerts, clustered native map rendering, related/similar listings, recent-view history, contact/chat/visits, reports/appeals, analytics/recommendation ML, production Google Maps/EAS map configuration, owner dashboard operations, and deployment.
+
 ## Required future credentials and configuration
 
-Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts; legal-approved `LISTING_DECLARATION_VERSION`/`LISTING_DECLARATION_TEXT`; and `LISTING_FINGERPRINT_PEPPER` before production. Cloudinary media use requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER`, `CLOUDINARY_SIGNATURE_TTL_SECONDS`, `MEDIA_MAX_BYTES`, and `MEDIA_MAX_PHOTOS_PER_LISTING`; staging and production reject incomplete Cloudinary and listing-fingerprint pepper configuration. The Phase 3D mobile wizard also requires the existing public API base URL and native Firebase app config for authenticated device builds. Later provider phases still require Google Maps, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
+Least-privilege Firebase Admin service identity supplied through secret environment variables; EAS file-type environment variables `GOOGLE_SERVICES_JSON` and `GOOGLE_SERVICE_INFO_PLIST`; approved public brand/package IDs/URLs; MongoDB Atlas URI; support, grievance, legal, and emergency contacts; legal-approved `LISTING_DECLARATION_VERSION`/`LISTING_DECLARATION_TEXT`; and `LISTING_FINGERPRINT_PEPPER` before production. Cloudinary media use requires `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `CLOUDINARY_UPLOAD_FOLDER`, `CLOUDINARY_SIGNATURE_TTL_SECONDS`, `MEDIA_MAX_BYTES`, and `MEDIA_MAX_PHOTOS_PER_LISTING`; staging and production reject incomplete Cloudinary and listing-fingerprint pepper configuration. The Phase 3D mobile wizard and Phase 4 discovery screens require the existing public API base URL and native Firebase app config for authenticated device builds. Phase 4 does not require a mobile map SDK because the first map/list view is provider-free; a future native map package will require Google Maps keys and EAS/native configuration. Later provider phases still require Google Maps, Firebase Analytics, Sentry, and deployment secret-store configuration. No credentials are present in the repository.
