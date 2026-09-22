@@ -658,6 +658,45 @@ export const PublicListingDtoSchema = z
   .strict();
 export type PublicListingDto = z.infer<typeof PublicListingDtoSchema>;
 
+export const ListingEditClassSchema = z.enum(['harmless', 'material', 'prohibited']);
+export type ListingEditClass = z.infer<typeof ListingEditClassSchema>;
+
+export const ListingEditChangedFieldSchema = z
+  .object({
+    path: z.string().min(1).max(120),
+    classification: ListingEditClassSchema,
+    beforeSummary: z.string().max(160).optional(),
+    afterSummary: z.string().max(160).optional(),
+  })
+  .strict();
+export type ListingEditChangedField = z.infer<typeof ListingEditChangedFieldSchema>;
+
+export const ListingPendingRevisionStatusSchema = z.enum([
+  'automated_check',
+  'manual_review',
+  'changes_required',
+  'rejected',
+]);
+export type ListingPendingRevisionStatus = z.infer<typeof ListingPendingRevisionStatusSchema>;
+
+export const OwnerPendingListingRevisionDtoSchema = z
+  .object({
+    id: z.string(),
+    status: ListingPendingRevisionStatusSchema,
+    baseVersion: z.number().int().min(1),
+    revisionVersion: z.number().int().min(1),
+    changedFields: z.array(ListingEditChangedFieldSchema).max(80),
+    manualReviewRequired: z.boolean(),
+    reasonCodes: z.array(AutomatedListingCheckReasonCodeSchema),
+    messages: z.array(z.string().min(1).max(300)),
+    submittedAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type OwnerPendingListingRevisionDto = z.infer<
+  typeof OwnerPendingListingRevisionDtoSchema
+>;
+
 export const OwnerListingDtoSchema = z
   .object({
     id: z.string(),
@@ -668,6 +707,7 @@ export const OwnerListingDtoSchema = z
     draft: ListingDraftFieldsSchema,
     missingRequiredFields: z.array(MissingFieldSchema),
     version: z.number().int().min(1),
+    pendingRevision: OwnerPendingListingRevisionDtoSchema.optional(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
@@ -838,6 +878,52 @@ export const AdminMediaDtoSchema = OwnerMediaDtoSchema.extend({
 });
 export type AdminMediaDto = z.infer<typeof AdminMediaDtoSchema>;
 
+export const ListingEditSubmitRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    expectedMediaOrderVersion: z.number().int().min(1).optional(),
+    category: ListingCategorySchema.optional(),
+    patch: ListingDraftFieldsSchema,
+  })
+  .strict();
+export type ListingEditSubmitRequest = z.infer<typeof ListingEditSubmitRequestSchema>;
+
+export const ListingEditSubmitResultSchema = z
+  .object({
+    listingId: z.string(),
+    classification: ListingEditClassSchema,
+    status: ListingStateSchema,
+    version: z.number().int().min(1),
+    manualReviewRequired: z.boolean(),
+    changedFields: z.array(ListingEditChangedFieldSchema).max(80),
+    pendingRevision: OwnerPendingListingRevisionDtoSchema.optional(),
+    reasonCodes: z.array(AutomatedListingCheckReasonCodeSchema),
+    messages: z.array(z.string().min(1).max(300)),
+    checkRunId: z.string().optional(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type ListingEditSubmitResult = z.infer<typeof ListingEditSubmitResultSchema>;
+
+export const ListingEditableStateResponseSchema = z
+  .object({
+    listing: OwnerListingDtoSchema,
+    mediaOrderVersion: z.number().int().min(1),
+  })
+  .strict();
+export type ListingEditableStateResponse = z.infer<
+  typeof ListingEditableStateResponseSchema
+>;
+
+export const CancelPendingListingRevisionRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+  })
+  .strict();
+export type CancelPendingListingRevisionRequest = z.infer<
+  typeof CancelPendingListingRevisionRequestSchema
+>;
+
 export const AdminListingReviewStatusSchema = z.enum(['pending']);
 export type AdminListingReviewStatus = z.infer<typeof AdminListingReviewStatusSchema>;
 
@@ -998,9 +1084,13 @@ export type AdminReviewDecisionListingDto = z.infer<
 
 export const AdminListingReviewDetailSchema = z
   .object({
+    reviewKind: z.enum(['initial_submission', 'material_edit']),
     listing: AdminReviewListingDtoSchema.extend({
       status: z.literal('manual_review'),
     }),
+    changedFields: z.array(ListingEditChangedFieldSchema).max(80).optional(),
+    baseVersion: z.number().int().min(1).optional(),
+    revisionId: z.string().optional(),
     publisher: AdminPublisherDeclarationSummarySchema,
     risk: AdminReviewRiskSummarySchema.optional(),
     media: z.array(AdminGuidedPhotoSummarySchema),

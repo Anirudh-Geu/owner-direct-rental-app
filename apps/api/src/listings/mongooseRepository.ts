@@ -3,6 +3,7 @@ import {
   type AdminListingReviewDecision,
   type AdminListingReviewFilters,
   type AdminListingReviewReasonCode,
+  type ListingEditSubmitResult,
   listingCategories,
   listingStates,
   type AutomatedListingCheckReasonCode,
@@ -22,6 +23,8 @@ import type {
   ListingDuplicateSignals,
   ListingReviewDecisionPersistResult,
   ListingReviewDecisionStoredResult,
+  ListingEditPersistResult,
+  ListingEditStoredResult,
   ListingReviewSnapshot,
   StoredAutomatedCheckRun,
   StoredListingAuditEvent,
@@ -29,6 +32,7 @@ import type {
   StoredReviewDecision,
   ListingSubmissionStoredResult,
   StoredListing,
+  StoredPendingListingRevision,
 } from './repository.js';
 
 interface PropertyDocument {
@@ -44,6 +48,7 @@ interface PropertyDocument {
   createIdempotencyKey?: string;
   declarationId?: string;
   latestAutomatedCheckRunId?: string;
+  pendingRevision?: PendingListingRevisionDocument;
   submittedAt?: Date;
   liveAt?: Date;
   location?: {
@@ -53,6 +58,28 @@ interface PropertyDocument {
   };
   createdAt: Date;
   updatedAt: Date;
+}
+
+interface PendingListingRevisionDocument {
+  id: string;
+  status: 'automated_check' | 'manual_review' | 'changes_required' | 'rejected';
+  draft: ListingDraftData;
+  category: ListingCategory;
+  baseVersion: number;
+  revisionVersion: number;
+  changedFields: {
+    path: string;
+    classification: 'harmless' | 'material' | 'prohibited';
+    beforeSummary?: string;
+    afterSummary?: string;
+  }[];
+  automatedCheckRunId?: string;
+  checkResult?: 'passed_publish' | 'manual_review' | 'changes_required';
+  reasonCodes: string[];
+  messages: string[];
+  submittedAt: Date;
+  updatedAt: Date;
+  supersededAt?: Date;
 }
 
 interface UnitDocument {
@@ -91,6 +118,7 @@ interface AutomatedCheckDocument {
   propertyId: string;
   triggeredBy: string;
   trigger: 'submit' | 'edit' | 'renew' | 'report' | 'scheduled';
+  revisionId?: string;
   result: 'passed_publish' | 'manual_review' | 'changes_required';
   reasonCodes: string[];
   evidence: Record<string, unknown>;
@@ -118,6 +146,18 @@ interface ListingSubmissionIdempotencyDocument {
   requestFingerprint: string;
   status: 'in_progress' | 'stored';
   result?: ListingSubmissionStoredResult;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface ListingEditIdempotencyDocument {
+  _id: Types.ObjectId;
+  key: string;
+  ownerId: string;
+  listingId: string;
+  requestFingerprint: string;
+  status: 'in_progress' | 'stored';
+  result?: ListingEditStoredResult;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -182,7 +222,11 @@ interface ListingAuditEventDocument {
     | 'state_transitioned'
     | 'publisher_declaration_recorded'
     | 'automated_check_completed'
-    | 'moderation_decision_applied';
+    | 'moderation_decision_applied'
+    | 'edit_revision_created'
+    | 'edit_revision_rejected'
+    | 'edit_revision_applied'
+    | 'edit_revision_cancelled';
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
@@ -233,7 +277,50 @@ const auditActions = [
   'publisher_declaration_recorded',
   'automated_check_completed',
   'moderation_decision_applied',
+  'edit_revision_created',
+  'edit_revision_rejected',
+  'edit_revision_applied',
+  'edit_revision_cancelled',
 ] as const;
+
+const changedFieldSchema = new Schema(
+  {
+    path: { type: String, required: true },
+    classification: {
+      type: String,
+      enum: ['harmless', 'material', 'prohibited'],
+      required: true,
+    },
+    beforeSummary: String,
+    afterSummary: String,
+  },
+  { _id: false },
+);
+
+const pendingRevisionSchema = new Schema<PendingListingRevisionDocument>(
+  {
+    id: { type: String, required: true },
+    status: {
+      type: String,
+      enum: ['automated_check', 'manual_review', 'changes_required', 'rejected'],
+      required: true,
+      index: true,
+    },
+    draft: { type: Schema.Types.Mixed, required: true },
+    category: { type: String, enum: listingCategories, required: true },
+    baseVersion: { type: Number, required: true, min: 1 },
+    revisionVersion: { type: Number, required: true, min: 1 },
+    changedFields: { type: [changedFieldSchema], default: [] },
+    automatedCheckRunId: String,
+    checkResult: { type: String, enum: ['passed_publish', 'manual_review', 'changes_required'] },
+    reasonCodes: { type: [String], default: [] },
+    messages: { type: [String], default: [] },
+    submittedAt: { type: Date, required: true },
+    updatedAt: { type: Date, required: true },
+    supersededAt: Date,
+  },
+  { _id: false },
+);
 
 const propertySchema = new Schema<PropertyDocument>(
   {
@@ -248,6 +335,7 @@ const propertySchema = new Schema<PropertyDocument>(
     createIdempotencyKey: String,
     declarationId: String,
     latestAutomatedCheckRunId: String,
+    pendingRevision: pendingRevisionSchema,
     submittedAt: Date,
     liveAt: Date,
     location: {
@@ -267,6 +355,8 @@ propertySchema.index({ 'location.approximatePoint': '2dsphere' });
 propertySchema.index({ ownerId: 1, createIdempotencyKey: 1 }, { unique: true, sparse: true });
 propertySchema.index({ _id: 1, ownerId: 1, version: 1 });
 propertySchema.index({ latestAutomatedCheckRunId: 1 }, { sparse: true });
+propertySchema.index({ 'pendingRevision.status': 1, category: 1, submittedAt: 1, _id: 1 });
+propertySchema.index({ _id: 1, ownerId: 1, 'pendingRevision.id': 1 });
 
 const unitSchema = new Schema<UnitDocument>(
   {
@@ -309,6 +399,7 @@ const automatedCheckSchema = new Schema<AutomatedCheckDocument>(
     propertyId: { type: String, required: true, index: true },
     triggeredBy: { type: String, required: true },
     trigger: { type: String, enum: automatedCheckTriggers, required: true },
+    revisionId: String,
     result: { type: String, enum: automatedCheckResults, required: true, index: true },
     reasonCodes: { type: [String], default: [] },
     evidence: { type: Schema.Types.Mixed, required: true, default: {} },
@@ -318,6 +409,7 @@ const automatedCheckSchema = new Schema<AutomatedCheckDocument>(
   { collection: 'automatedCheckRuns' },
 );
 automatedCheckSchema.index({ propertyId: 1, createdAt: -1 });
+automatedCheckSchema.index({ propertyId: 1, revisionId: 1 }, { sparse: true });
 automatedCheckSchema.index({ result: 1, createdAt: -1 });
 automatedCheckSchema.index({ reasonCodes: 1, _id: 1 });
 
@@ -334,6 +426,20 @@ const submissionIdempotencySchema = new Schema<ListingSubmissionIdempotencyDocum
 );
 submissionIdempotencySchema.index({ key: 1 }, { unique: true });
 submissionIdempotencySchema.index({ ownerId: 1, listingId: 1, updatedAt: -1 });
+
+const listingEditIdempotencySchema = new Schema<ListingEditIdempotencyDocument>(
+  {
+    key: { type: String, required: true },
+    ownerId: { type: String, required: true, index: true },
+    listingId: { type: String, required: true, index: true },
+    requestFingerprint: { type: String, required: true },
+    status: { type: String, enum: ['in_progress', 'stored'], required: true },
+    result: { type: Schema.Types.Mixed },
+  },
+  { timestamps: true, collection: 'listingEditIdempotencyKeys' },
+);
+listingEditIdempotencySchema.index({ key: 1 }, { unique: true });
+listingEditIdempotencySchema.index({ ownerId: 1, listingId: 1, updatedAt: -1 });
 
 const listingReviewDecisionIdempotencySchema =
   new Schema<ListingReviewDecisionIdempotencyDocument>(
@@ -440,6 +546,14 @@ export const getListingModels = () => ({
     model<ListingSubmissionIdempotencyDocument>(
       'ListingSubmissionIdempotency',
       submissionIdempotencySchema,
+    ),
+  ListingEditIdempotency:
+    (mongoose.models.ListingEditIdempotency as
+      | Model<ListingEditIdempotencyDocument>
+      | undefined) ??
+    model<ListingEditIdempotencyDocument>(
+      'ListingEditIdempotency',
+      listingEditIdempotencySchema,
     ),
   ListingReviewDecisionIdempotency:
     (mongoose.models.ListingReviewDecisionIdempotency as
@@ -573,6 +687,391 @@ export class MongooseListingRepository implements ListingRepository {
       fromStatus: record.status,
       toStatus: record.status,
       version: record.version,
+    });
+    return { ok: true as const, listing: toStoredListing(record) };
+  }
+
+  async submitListingEdit(
+    input: Parameters<ListingRepository['submitListingEdit']>[0],
+  ): Promise<ListingEditPersistResult> {
+    if (!Types.ObjectId.isValid(input.listingId)) {
+      return {
+        ok: true as const,
+        stored: {
+          ok: false as const,
+          status: 404,
+          code: 'NOT_FOUND' as const,
+          message: 'Listing was not found',
+        },
+      };
+    }
+
+    return this.withRetryableTransaction<ListingEditPersistResult>(async (session) => {
+      const existing = await this.models.ListingEditIdempotency.findOne({
+        key: input.idempotencyKey,
+      })
+        .session(session)
+        .lean<ListingEditIdempotencyDocument | null>();
+      if (existing) {
+        if (
+          existing.ownerId !== input.ownerId ||
+          existing.listingId !== input.listingId ||
+          existing.requestFingerprint !== input.requestFingerprint
+        ) {
+          return { ok: false as const, reason: 'idempotency_conflict' as const };
+        }
+        if (existing.status === 'stored' && existing.result) {
+          return { ok: true as const, stored: existing.result };
+        }
+        return { ok: false as const, reason: 'in_progress' as const };
+      }
+
+      await this.models.ListingEditIdempotency.create(
+        [
+          {
+            key: input.idempotencyKey,
+            ownerId: input.ownerId,
+            listingId: input.listingId,
+            requestFingerprint: input.requestFingerprint,
+            status: 'in_progress',
+          },
+        ],
+        { session, ordered: true },
+      );
+
+      const current = await this.models.Property.findById(input.listingId)
+        .session(session)
+        .lean<PropertyDocument | null>();
+      let stored: ListingEditStoredResult;
+      if (!current || current.ownerId !== input.ownerId) {
+        stored = {
+          ok: false,
+          status: 404,
+          code: 'NOT_FOUND',
+          message: 'Listing was not found',
+        };
+      } else if (current.status !== 'live') {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'STATE_CONFLICT',
+          message: 'Only live listings can be edited through revision review',
+          details: { currentStatus: current.status },
+        };
+      } else if (current.version !== input.expectedVersion) {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'VERSION_CONFLICT',
+          message: 'Listing has changed since this edit was loaded',
+          details: { expectedVersion: current.version, receivedVersion: input.expectedVersion },
+        };
+      } else if (current.pendingRevision?.status === 'manual_review') {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'STATE_CONFLICT',
+          message: 'A material edit is already pending review',
+          details: { pendingRevisionId: current.pendingRevision.id },
+        };
+      } else if (
+        input.expectedMediaOrderVersion !== undefined &&
+        (await this.currentMediaOrderVersionInSession(
+          input.listingId,
+          input.ownerId,
+          session,
+        )) !== input.expectedMediaOrderVersion
+      ) {
+        stored = {
+          ok: false,
+          status: 409,
+          code: 'VERSION_CONFLICT',
+          message: 'Listing media changed since this edit was loaded',
+          details: { receivedVersion: input.expectedMediaOrderVersion },
+        };
+      } else if (input.changedFields.length === 0) {
+        const listing = toStoredListing(current);
+        stored = {
+          ok: true,
+          status: 200,
+          listing,
+          data: editResult({
+            listing,
+            classification: 'harmless',
+            changedFields: [],
+            messages: ['No listing fields changed.'],
+          }),
+        };
+      } else if (input.classification === 'harmless') {
+        const updated = await this.models.Property.findOneAndUpdate(
+          {
+            _id: input.listingId,
+            ownerId: input.ownerId,
+            status: 'live',
+            version: input.expectedVersion,
+          },
+          {
+            $set: {
+              category: input.category,
+              draft: input.draft,
+              location: locationIndexFields(input.draft),
+            },
+            $inc: { version: 1 },
+          },
+          { new: true, session, runValidators: true },
+        ).lean<PropertyDocument | null>();
+        if (!updated) {
+          stored = {
+            ok: false,
+            status: 409,
+            code: 'VERSION_CONFLICT',
+            message: 'Listing has changed since this edit was loaded',
+            details: { receivedVersion: input.expectedVersion },
+          };
+        } else {
+          await this.models.ListingAuditEvent.create(
+            [
+              {
+                propertyId: input.listingId,
+                actorId: input.ownerId,
+                action: 'edit_revision_applied',
+                fromStatus: 'live',
+                toStatus: 'live',
+                version: updated.version,
+                reasonCodes: [],
+                correlationId: input.correlationId,
+                safeMetadata: { classification: 'harmless', changedFields: input.changedFields },
+              },
+            ],
+            { session, ordered: true },
+          );
+          const listing = toStoredListing(updated);
+          stored = {
+            ok: true,
+            status: 200,
+            listing,
+            data: editResult({
+              listing,
+              classification: 'harmless',
+              changedFields: input.changedFields,
+              messages: ['Availability changes were applied to the live listing.'],
+            }),
+          };
+        }
+      } else {
+        const now = new Date();
+        const revisionId = opaqueId();
+        const readyMedia = await this.listReadyMediaForSubmission(
+          input.listingId,
+          input.ownerId,
+          session,
+        );
+        const proposedListing = toStoredListing({
+          ...current,
+          category: input.category,
+          draft: input.draft,
+        });
+        const check = await input.checkProvider.run({
+          listing: {
+            ...toRequiredFieldSource(proposedListing, {
+              publisherDeclarationAccepted: true,
+              termsAccepted: true,
+              guidedPhotoLabels: readyMedia
+                .map((asset) => asset.guidedLabel)
+                .filter(Boolean) as string[],
+            }),
+            id: input.listingId,
+            ownerId: input.ownerId,
+            version: current.version,
+            status: current.status,
+          },
+          media: readyMedia.map((asset) => ({
+            id: asset.id,
+            ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+            width: asset.width,
+            height: asset.height,
+            bytes: asset.bytes,
+          })),
+          duplicateSignals: { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: 0 },
+        });
+        const [checkRun] = await this.models.AutomatedCheck.create(
+          [
+            {
+              runId: opaqueId(),
+              propertyId: input.listingId,
+              triggeredBy: input.ownerId,
+              trigger: 'edit',
+              revisionId,
+              result: check.decision,
+              reasonCodes: check.reasonCodes,
+              evidence: {
+                missingFieldKeys: Array.isArray(check.evidence.missingFieldKeys)
+                  ? check.evidence.missingFieldKeys
+                  : [],
+                guidedPhotoLabels: Array.isArray(check.evidence.guidedPhotoLabels)
+                  ? check.evidence.guidedPhotoLabels
+                  : [],
+              },
+              messages: check.messages,
+              createdAt: now,
+            },
+          ],
+          { session, ordered: true },
+        );
+        if (!checkRun) throw new Error('Automated edit check creation failed');
+        const pendingRevision: StoredPendingListingRevision = {
+          id: revisionId,
+          status:
+            check.decision === 'passed_publish'
+              ? 'automated_check'
+              : check.decision === 'manual_review'
+                ? 'manual_review'
+                : 'changes_required',
+          draft: input.draft,
+          category: input.category,
+          baseVersion: current.version,
+          revisionVersion: 1,
+          changedFields: input.changedFields,
+          automatedCheckRunId: checkRun._id.toString(),
+          checkResult: check.decision,
+          reasonCodes: check.reasonCodes,
+          messages: check.messages,
+          submittedAt: now,
+          updatedAt: now,
+        };
+        const passed = check.decision === 'passed_publish';
+        const update = passed
+          ? {
+              $set: {
+                category: input.category,
+                draft: input.draft,
+                location: locationIndexFields(input.draft),
+                latestAutomatedCheckRunId: checkRun._id.toString(),
+              },
+              $unset: { pendingRevision: 1 },
+              $inc: { version: 1 },
+            }
+          : {
+              $set: {
+                pendingRevision,
+                latestAutomatedCheckRunId: checkRun._id.toString(),
+              },
+              $inc: { version: 1 },
+            };
+        const updated = await this.models.Property.findOneAndUpdate(
+          {
+            _id: input.listingId,
+            ownerId: input.ownerId,
+            status: 'live',
+            version: input.expectedVersion,
+          },
+          update,
+          { new: true, session, runValidators: true },
+        ).lean<PropertyDocument | null>();
+        if (!updated) {
+          stored = {
+            ok: false,
+            status: 409,
+            code: 'VERSION_CONFLICT',
+            message: 'Listing has changed since this edit was loaded',
+            details: { receivedVersion: input.expectedVersion },
+          };
+        } else {
+          await this.models.ListingAuditEvent.create(
+            [
+              {
+                propertyId: input.listingId,
+                actorId: input.ownerId,
+                action: passed ? 'edit_revision_applied' : 'edit_revision_created',
+                fromStatus: 'live',
+                toStatus: passed ? 'live' : pendingRevision.status,
+                version: updated.version,
+                reasonCodes: check.reasonCodes,
+                correlationId: input.correlationId,
+                safeMetadata: {
+                  revisionId,
+                  classification: 'material',
+                  changedFields: input.changedFields,
+                  checkRunId: checkRun._id.toString(),
+                },
+              },
+            ],
+            { session, ordered: true },
+          );
+          const listing = toStoredListing(updated);
+          stored = {
+            ok: true,
+            status: 200,
+            listing,
+            data: editResult({
+              listing,
+              classification: 'material',
+              changedFields: input.changedFields,
+              ...(passed ? {} : { pendingRevision }),
+              checkRunId: checkRun._id.toString(),
+              reasonCodes: check.reasonCodes,
+              messages: passed
+                ? ['Material edit passed automated checks and is now live.']
+                : check.messages,
+            }),
+          };
+        }
+      }
+
+      await this.models.ListingEditIdempotency.updateOne(
+        { key: input.idempotencyKey, ownerId: input.ownerId, listingId: input.listingId },
+        { $set: { status: 'stored', result: stored } },
+        { session },
+      );
+      return { ok: true as const, stored };
+    });
+  }
+
+  async cancelPendingListingRevision(
+    input: Parameters<ListingRepository['cancelPendingListingRevision']>[0],
+  ) {
+    if (!Types.ObjectId.isValid(input.listingId)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const record = await this.models.Property.findOneAndUpdate(
+      {
+        _id: input.listingId,
+        ownerId: input.ownerId,
+        version: input.expectedVersion,
+        'pendingRevision.status': 'manual_review',
+      },
+      { $unset: { pendingRevision: 1 }, $inc: { version: 1 } },
+      { new: true, runValidators: true },
+    ).lean<PropertyDocument | null>();
+    if (!record) {
+      const current = await this.models.Property.findById(input.listingId)
+        .select({ ownerId: 1, version: 1, status: 1, pendingRevision: 1 })
+        .lean<Pick<PropertyDocument, 'ownerId' | 'version' | 'status' | 'pendingRevision'> | null>();
+      if (!current || current.ownerId !== input.ownerId) {
+        return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+      }
+      if (current.version !== input.expectedVersion) {
+        return {
+          ok: false as const,
+          reason: 'version_conflict' as const,
+          currentVersion: current.version,
+        };
+      }
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: current.pendingRevision?.status ?? current.status,
+      };
+    }
+    await this.models.ListingAuditEvent.create({
+      propertyId: input.listingId,
+      actorId: input.ownerId,
+      action: 'edit_revision_cancelled',
+      fromStatus: 'manual_review',
+      toStatus: 'live',
+      version: record.version,
+      reasonCodes: [],
+      correlationId: input.correlationId,
     });
     return { ok: true as const, listing: toStoredListing(record) };
   }
@@ -922,24 +1421,33 @@ export class MongooseListingRepository implements ListingRepository {
     if (cursor && !Types.ObjectId.isValid(cursor.id)) {
       throw new InvalidReviewCursorError();
     }
-    const filter: Record<string, unknown> = {
-      status: 'manual_review',
-      ...(input.category ? { category: input.category } : {}),
-      ...(cursor && submittedAtCursor
-        ? {
-            $or:
-              input.order === 'oldest'
-                ? [
-                    { submittedAt: { $gt: submittedAtCursor } },
-                    { submittedAt: submittedAtCursor, _id: { $gt: new Types.ObjectId(cursor.id) } },
-                  ]
-                : [
-                    { submittedAt: { $lt: submittedAtCursor } },
-                    { submittedAt: submittedAtCursor, _id: { $lt: new Types.ObjectId(cursor.id) } },
-                  ],
-          }
-        : {}),
-    };
+    const andFilters: Record<string, unknown>[] = [
+      { $or: [{ status: 'manual_review' }, { 'pendingRevision.status': 'manual_review' }] },
+    ];
+    if (input.category) {
+      andFilters.push({
+        $or: [
+          { status: 'manual_review', category: input.category },
+          { 'pendingRevision.status': 'manual_review', 'pendingRevision.category': input.category },
+        ],
+      });
+    }
+    if (cursor && submittedAtCursor) {
+      andFilters.push({
+        $or:
+          input.order === 'oldest'
+            ? [
+                { submittedAt: { $gt: submittedAtCursor } },
+                { submittedAt: submittedAtCursor, _id: { $gt: new Types.ObjectId(cursor.id) } },
+              ]
+            : [
+                { submittedAt: { $lt: submittedAtCursor } },
+                { submittedAt: submittedAtCursor, _id: { $lt: new Types.ObjectId(cursor.id) } },
+              ],
+      });
+    }
+    const filter: Record<string, unknown> =
+      andFilters.length === 1 ? andFilters[0]! : { $and: andFilters };
     const records = input.reasonCode
       ? await this.models.Property.aggregate<PropertyDocument>([
           { $match: filter },
@@ -1047,12 +1555,15 @@ export class MongooseListingRepository implements ListingRepository {
           code: 'NOT_FOUND',
           message: 'Listing was not found',
         };
-      } else if (current.status !== 'manual_review') {
+      } else if (
+        current.status !== 'manual_review' &&
+        current.pendingRevision?.status !== 'manual_review'
+      ) {
         stored = {
           ok: false,
           status: 409,
           code: 'STATE_CONFLICT',
-          message: 'Only listings awaiting manual review can receive moderation decisions',
+          message: 'Only listings or revisions awaiting manual review can receive moderation decisions',
           details: { currentStatus: current.status },
         };
       } else if (current.version !== input.expectedVersion) {
@@ -1066,19 +1577,50 @@ export class MongooseListingRepository implements ListingRepository {
       } else {
         const now = new Date();
         const toStatus = statusForDecision(input.decision);
-        const update = {
-          $set: {
-            status: toStatus,
-            ...(toStatus === 'live' ? { liveAt: now } : {}),
-          },
-          $inc: { version: 1 },
-        };
+        const isMaterialEditReview =
+          current.status === 'live' && current.pendingRevision?.status === 'manual_review';
+        const update = isMaterialEditReview
+          ? input.decision === 'approve'
+            ? {
+                $set: {
+                  category: current.pendingRevision!.category,
+                  draft: current.pendingRevision!.draft,
+                  location: locationIndexFields(current.pendingRevision!.draft),
+                  status: 'live',
+                  liveAt: current.liveAt ?? now,
+                },
+                $unset: { pendingRevision: 1 },
+                $inc: { version: 1 },
+              }
+            : {
+                $set: {
+                  'pendingRevision.status':
+                    toStatus === 'changes_required' ? 'changes_required' : 'rejected',
+                  'pendingRevision.updatedAt': now,
+                },
+                $inc: { version: 1, 'pendingRevision.revisionVersion': 1 },
+              }
+          : {
+              $set: {
+                status: toStatus,
+                ...(toStatus === 'live' ? { liveAt: now } : {}),
+              },
+              $inc: { version: 1 },
+            };
         const updated = await this.models.Property.findOneAndUpdate(
-          {
-            _id: input.listingId,
-            status: 'manual_review',
-            version: input.expectedVersion,
-          },
+          isMaterialEditReview
+            ? {
+                _id: input.listingId,
+                status: 'live',
+                'pendingRevision.status': 'manual_review',
+                'pendingRevision.id': current.pendingRevision!.id,
+                version: input.expectedVersion,
+              }
+            : {
+                _id: input.listingId,
+                status: 'manual_review',
+                version: input.expectedVersion,
+              },
           update,
           { new: true, session, runValidators: true },
         ).lean<PropertyDocument | null>();
@@ -1100,7 +1642,7 @@ export class MongooseListingRepository implements ListingRepository {
                 decision: input.decision,
                 standardizedReason: input.reasonCode,
                 ...(input.note ? { notes: input.note } : {}),
-                fromStatus: current.status,
+                fromStatus: isMaterialEditReview ? 'manual_review' : current.status,
                 toStatus,
                 listingVersion: updated.version,
                 correlationId: input.correlationId,
@@ -1116,8 +1658,11 @@ export class MongooseListingRepository implements ListingRepository {
               {
                 propertyId: input.listingId,
                 actorId: input.actorId,
-                action: 'moderation_decision_applied',
-                fromStatus: current.status,
+                action:
+                  isMaterialEditReview && input.decision === 'approve'
+                    ? 'edit_revision_applied'
+                    : 'moderation_decision_applied',
+                fromStatus: isMaterialEditReview ? 'manual_review' : current.status,
                 toStatus,
                 version: updated.version,
                 reasonCodes: [input.reasonCode],
@@ -1126,6 +1671,9 @@ export class MongooseListingRepository implements ListingRepository {
                   decisionId: decision.id,
                   decision: input.decision,
                   notePresent: Boolean(input.note),
+                  ...(isMaterialEditReview
+                    ? { revisionId: current.pendingRevision!.id }
+                    : {}),
                 },
                 createdAt: now,
               },
@@ -1195,6 +1743,22 @@ export class MongooseListingRepository implements ListingRepository {
       .session(session)
       .lean<Parameters<typeof toStoredMediaAsset>[0][]>();
     return records.map(toStoredMediaAsset);
+  }
+
+  private async currentMediaOrderVersionInSession(
+    listingId: string,
+    ownerId: string,
+    session: mongoose.ClientSession,
+  ) {
+    const state = await this.mediaModels.MediaListingState.findOne({ listingId, ownerId })
+      .session(session)
+      .lean<{ orderVersion: number } | null>();
+    if (state) return state.orderVersion;
+    const latest = await this.mediaModels.MediaAsset.findOne({ listingId, ownerId })
+      .sort({ orderVersion: -1 })
+      .session(session)
+      .lean<{ orderVersion: number } | null>();
+    return latest?.orderVersion ?? 1;
   }
 
   private async recordSubmissionAttempt(
@@ -1290,10 +1854,32 @@ export const toStoredListing = (record: PropertyDocument): StoredListing => ({
   ...(record.latestAutomatedCheckRunId
     ? { latestAutomatedCheckRunId: record.latestAutomatedCheckRunId }
     : {}),
+  ...(record.pendingRevision
+    ? { pendingRevision: toStoredPendingRevision(record.pendingRevision) }
+    : {}),
   ...(record.submittedAt ? { submittedAt: record.submittedAt } : {}),
   ...(record.liveAt ? { liveAt: record.liveAt } : {}),
   createdAt: record.createdAt,
   updatedAt: record.updatedAt,
+});
+
+const toStoredPendingRevision = (
+  record: PendingListingRevisionDocument,
+): StoredPendingListingRevision => ({
+  id: record.id,
+  status: record.status,
+  draft: record.draft,
+  category: record.category,
+  baseVersion: record.baseVersion,
+  revisionVersion: record.revisionVersion,
+  changedFields: record.changedFields,
+  ...(record.automatedCheckRunId ? { automatedCheckRunId: record.automatedCheckRunId } : {}),
+  ...(record.checkResult ? { checkResult: record.checkResult } : {}),
+  reasonCodes: record.reasonCodes as AutomatedListingCheckReasonCode[],
+  messages: record.messages,
+  submittedAt: record.submittedAt,
+  updatedAt: record.updatedAt,
+  ...(record.supersededAt ? { supersededAt: record.supersededAt } : {}),
 });
 
 const toStoredPublisherDeclaration = (
@@ -1316,7 +1902,8 @@ const toStoredAutomatedCheck = (record: AutomatedCheckDocument): StoredAutomated
   runId: record.runId,
   propertyId: record.propertyId,
   triggeredBy: record.triggeredBy,
-  trigger: 'submit',
+  trigger: record.trigger === 'edit' ? 'edit' : 'submit',
+  ...(record.revisionId ? { revisionId: record.revisionId } : {}),
   result: record.result as StoredAutomatedCheckRun['result'],
   reasonCodes: record.reasonCodes as AutomatedListingCheckReasonCode[],
   messages: record.messages,
@@ -1362,6 +1949,43 @@ const statusForDecision = (decision: AdminListingReviewDecision): ListingState =
   if (decision === 'request_changes') return 'changes_required';
   return 'rejected';
 };
+
+const editResult = (input: {
+  listing: StoredListing;
+  classification: ListingEditSubmitResult['classification'];
+  changedFields: ListingEditSubmitResult['changedFields'];
+  pendingRevision?: StoredPendingListingRevision;
+  checkRunId?: string;
+  reasonCodes?: ListingEditSubmitResult['reasonCodes'];
+  messages: string[];
+}): ListingEditSubmitResult => ({
+  listingId: input.listing.id,
+  classification: input.classification,
+  status: input.listing.status,
+  version: input.listing.version,
+  manualReviewRequired: input.pendingRevision?.status === 'manual_review',
+  changedFields: input.changedFields,
+  ...(input.pendingRevision
+    ? {
+        pendingRevision: {
+          id: input.pendingRevision.id,
+          status: input.pendingRevision.status,
+          baseVersion: input.pendingRevision.baseVersion,
+          revisionVersion: input.pendingRevision.revisionVersion,
+          changedFields: input.pendingRevision.changedFields,
+          manualReviewRequired: input.pendingRevision.status === 'manual_review',
+          reasonCodes: input.pendingRevision.reasonCodes,
+          messages: input.pendingRevision.messages,
+          submittedAt: input.pendingRevision.submittedAt.toISOString(),
+          updatedAt: input.pendingRevision.updatedAt.toISOString(),
+        },
+      }
+    : {}),
+  reasonCodes: input.reasonCodes ?? [],
+  messages: input.messages,
+  ...(input.checkRunId ? { checkRunId: input.checkRunId } : {}),
+  updatedAt: input.listing.updatedAt.toISOString(),
+});
 
 const encodeReviewCursor = (listing: StoredListing) =>
   Buffer.from(

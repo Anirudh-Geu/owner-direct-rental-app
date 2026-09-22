@@ -202,9 +202,9 @@ Implemented under `/api/v1` for authenticated users with operational `moderator`
 | GET    | `/admin/listing-reviews/:id`          | Moderator/admin     | none                                                                                                                                    | `{ review: AdminListingReviewDetail }`        |
 | POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin     | `Idempotency-Key` header plus `{ decision, reasonCode, note?, expectedVersion }`                                                        | `{ decision: AdminReviewDecisionRecord, listing: AdminReviewDecisionListingDto }` |
 
-The active review queue returns only listings whose authoritative listing state is currently `manual_review`. It supports cursor pagination with stable oldest/newest ordering and may be filtered by listing category or safe automated-check reason code. The reason filter matches only when the listing's `latestAutomatedCheckRunId` points to a check containing that reason; old check runs do not qualify the listing. Mongo applies the reason filter with an aggregation over the indexed manual-review queue, stable sort/cursor match, conversion of each candidate listing's latest check ID to `ObjectId`, and a bounded `$lookup` to that single latest check. It does not load a global set of automated-check IDs into application memory. Malformed, invalid-date, invalid-ID, or structurally invalid cursors return `400 VALIDATION_FAILED` instead of restarting pagination. Queue DTOs include listing ID, category/title, public location label/city/locality only, current version, timestamps, publisher role/phone-verification summary, safe check reason codes/messages, and guided-photo counts/cover thumbnail.
+The active review queue returns initial submissions whose authoritative listing state is `manual_review` and Phase 3F live listings whose active pending revision is `manual_review`. It supports cursor pagination with stable oldest/newest ordering and may be filtered by listing category or safe automated-check reason code. The reason filter matches only when the listing's authoritative `latestAutomatedCheckRunId` points to a check containing that reason; old check runs do not qualify the listing. Mongo applies the reason filter with an aggregation over the indexed review queue, stable sort/cursor match, conversion of each candidate listing's latest check ID to `ObjectId`, and a bounded `$lookup` to that single latest check. It does not load a global set of automated-check IDs into application memory. Malformed, invalid-date, invalid-ID, or structurally invalid cursors return `400 VALIDATION_FAILED` instead of restarting pagination. Queue DTOs include listing ID, review category/title, public location label/city/locality only, current version, timestamps, publisher role/phone-verification summary, safe check reason codes/messages, and guided-photo counts/cover thumbnail.
 
-Review detail includes the private owner/internal listing draft fields required for moderation, publisher declaration summary, guided-photo metadata/display URLs, safe automated-check reason codes/messages, current state/version, and prior review decisions. Exact/private address can appear only in this protected detail response. Queue, decision response, and public responses must not expose exact/private address data. Review DTOs must not expose raw duplicate fingerprints, automated-check evidence blobs, IP/device hashes, provider credentials, raw authentication tokens, Cloudinary secret material, provider asset IDs/public IDs, owner IDs, staff actor IDs, masked phone numbers, unrestricted staff-only notes unrelated to this decision, or unnecessary personal data.
+Review detail includes the private owner/internal listing draft fields required for moderation, publisher declaration summary, guided-photo metadata/display URLs, safe automated-check reason codes/messages, current state/version, prior review decisions, and `reviewKind` (`initial_submission` or `material_edit`). Material-edit detail shows the proposed pending revision as the review listing and includes a bounded `changedFields` before/after summary plus revision/base-version identifiers. Exact/private address can appear only in this protected detail response; changed-field summaries redact private address and precise geo values to presence/change indicators. Queue, decision response, and public responses must not expose exact/private address data. Review DTOs must not expose raw duplicate fingerprints, automated-check evidence blobs, IP/device hashes, provider credentials, raw authentication tokens, Cloudinary secret material, provider asset IDs/public IDs, owner IDs, staff actor IDs, masked phone numbers, unrestricted staff-only notes unrelated to this decision, or unnecessary personal data.
 
 Supported Phase 3E decisions are:
 
@@ -216,11 +216,45 @@ Implemented standardized reason codes are `meets_policy`, `missing_or_unclear_in
 
 Decision submission is atomic and concurrency-safe. The API requires an `Idempotency-Key`, validates the expected listing version, and accepts only `manual_review` as the source state. Same-key identical retries replay or safely converge on the stored result, including temporary duplicate-key/in-progress races. If the identical request is still in progress after the bounded convergence wait, the API returns retryable `409 REQUEST_IN_PROGRESS`; it does not label the identical request as `IDEMPOTENCY_CONFLICT`. Same-key reuse for a different actor/listing/body returns `IDEMPOTENCY_CONFLICT`. Stale versions return `VERSION_CONFLICT`; invalid source states return `STATE_CONFLICT`. The Mongo repository commits the listing state/version update, immutable `reviewDecisions` record, listing audit event, and decision idempotency result in one transaction.
 
-Phase 3E deliberately does not implement owner listing operations, material-edit review, public discovery/search/detail/map/media integration, reports/appeals, broader trust-and-fraud tooling, property-proof or identity-document uploads, or any Aadhaar/registry/lease/bill/tax/authorization-document flow.
+For initial submissions, decisions transition `manual_review -> live`, `manual_review -> changes_required`, or `manual_review -> rejected`. For material edits, the listing itself remains `live`: approval atomically replaces the live representation with the pending revision and clears `pendingRevision`; request-changes/rejection updates only `pendingRevision.status` to `changes_required` or `rejected` and preserves the previously approved live representation. Stale decisions cannot approve a superseded revision because the expected listing version and active pending revision identity are checked in the same transaction.
 
-### 5.6 Future Phase 3+ Listing, Units, and Media API
+Phase 3E deliberately does not implement owner listing operations, public discovery/search/detail/map/media integration, reports/appeals, broader trust-and-fraud tooling, property-proof or identity-document uploads, or any Aadhaar/registry/lease/bill/tax/authorization-document flow.
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, Phase 3D, or Phase 3E:
+### 5.6 Phase 3F Safe Listing Edit API
+
+Implemented under `/api/v1` for authenticated owners or PG managers with active publisher role and listing ownership. Mutating routes require age declaration; edit submission also requires `Idempotency-Key`.
+
+| Method | Path                                      | Auth              | Request                                                                                               | Response |
+| ------ | ----------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- | -------- |
+| GET    | `/listings/:id/edit-state`                | Owner/PG manager  | none                                                                                                  | `{ listing: OwnerListingDto, mediaOrderVersion }` |
+| POST   | `/listings/:id/edit`                      | Owner/PG manager  | `Idempotency-Key` plus `{ expectedVersion, expectedMediaOrderVersion?, category?, patch }`             | `{ edit: ListingEditSubmitResult }` |
+| GET    | `/listings/:id/revisions/pending`         | Owner/PG manager  | none                                                                                                  | `{ pendingRevision: OwnerPendingListingRevisionDto | null }` |
+| POST   | `/listings/:id/revisions/pending/cancel`  | Owner/PG manager  | `{ expectedVersion }`                                                                                 | `{ listing: OwnerListingDto }` |
+
+The authoritative edit classifier is backend-only. Classification is:
+
+| Class | Fields |
+| --- | --- |
+| Harmless operational/availability | `details.availabilityDate`, `details.availableBeds`, `details.bedAvailable`, `details.roomAvailable`, `details.unitAvailable`, `units.*.availableBeds`, `units.*.availabilityDate`, `units.*.status` |
+| Material | `category`, `title`, `description`, public and private `location.*`, `cost.*`, `amenities`, all non-harmless `details.*`, `policies.*`, all non-harmless `units.*`, `zeroBrokerageClaimed` when it remains `true`, and guided-photo/media changes |
+| Prohibited/unsupported | `zeroBrokerageClaimed` changed away from `true`; owner/manager/actor/status/version/trust/provider/fingerprint/review/audit fields; ownership-document, identity-document, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document fields; guided-photo/media changes on live listings in Phase 3F |
+
+Supported Phase 3F transitions are:
+
+- Harmless live edit: `live -> live`, version increments, no review.
+- Low-risk material edit: `live -> automated_check -> live`, where the live representation is replaced only after deterministic checks pass.
+- Suspicious material edit: listing remains `live`, `pendingRevision.status=manual_review`, and admin review decides the revision.
+- Correction-required material edit: listing remains `live`, `pendingRevision.status=changes_required`.
+- Admin approval of a material revision: pending revision atomically replaces the live representation, pending revision clears, listing remains `live`.
+- Admin request-changes/rejection of a material revision: previously approved live representation is preserved and pending revision becomes `changes_required` or `rejected`.
+
+Edit submission reuses Phase 3C deterministic required-field, guided-photo, duplicate/spam, prohibited-text, contact-info, numeric, category-consistency, and photo-metadata checks with `trigger=edit`. Owner-facing DTOs contain safe reason codes/messages, pending status, revision/base versions, and bounded changed-field summaries. They do not expose fingerprints, raw evidence, provider IDs, tokens, IP/device hashes, private audit metadata, or unrestricted private data. Private address changes in changed-field summaries are represented as redacted presence/change summaries.
+
+Media coordination remains conservative in Phase 3F: Phase 3B create/delete/reorder routes remain draft-only, so guided-photo changes on live listings are material but unsupported. `POST /listings/:id/edit` may include `expectedMediaOrderVersion`; stale media snapshots return `VERSION_CONFLICT`.
+
+### 5.7 Future Phase 3+ Listing, Units, and Media API
+
+The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, Phase 3D, Phase 3E, or Phase 3F:
 
 | Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
 | ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
@@ -300,9 +334,9 @@ Report categories are: `broker_pretending_owner`, `brokerage_demanded`, `fake_li
 | Method | Path                                 | Auth                    | Request                               | Response                                   |
 | ------ | ------------------------------------ | ----------------------- | ------------------------------------- | ------------------------------------------ |
 | GET    | `/admin/overview`                    | Admin/moderator         | city/date filters                     | dashboard metrics                          |
-| GET    | `/admin/listing-reviews`             | Admin/moderator         | status/category/reason/order/cursor   | Phase 3E listing review queue              |
-| GET    | `/admin/listing-reviews/:id`         | Admin/moderator         | none                                  | Phase 3E listing review detail             |
-| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin       | idempotent decision, reason, note     | Phase 3E review decision and listing       |
+| GET    | `/admin/listing-reviews`             | Admin/moderator         | status/category/reason/order/cursor   | Phase 3E/3F listing or material-edit queue |
+| GET    | `/admin/listing-reviews/:id`         | Admin/moderator         | none                                  | Phase 3E/3F review detail                  |
+| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin       | idempotent decision, reason, note     | Phase 3E/3F review decision and listing    |
 | GET    | `/admin/users`                       | Admin                   | filters/cursor                        | users                                      |
 | GET    | `/admin/users/:id`                   | Admin/moderator limited | none                                  | admin user DTO                             |
 | PATCH  | `/admin/users/:id/status`            | Admin                   | status/reason                         | user                                       |
@@ -340,6 +374,10 @@ Supported listing status transitions for full Phase 3+:
 - `manual_review -> live`
 - `manual_review -> changes_required`
 - `manual_review -> rejected`
+- `live -> automated_check -> live` for low-risk material edits after checks pass
+- `live + pendingRevision.manual_review -> live` on material-edit approval
+- `live + pendingRevision.manual_review -> live + pendingRevision.changes_required`
+- `live + pendingRevision.manual_review -> live + pendingRevision.rejected`
 - `changes_required -> automated_check`
 - `live -> reported`
 - `live -> hidden`
@@ -348,7 +386,7 @@ Supported listing status transitions for full Phase 3+:
 - `live -> expired`
 - `live -> paused`
 
-Phase 3A exposes only private draft create/read/list/autosave. Phase 3C implements submission transitions from draft through automated checks. Phase 3E implements only the `manual_review -> live`, `manual_review -> changes_required`, and `manual_review -> rejected` admin decision transitions.
+Phase 3A exposes only private draft create/read/list/autosave. Phase 3C implements submission transitions from draft through automated checks. Phase 3E implements initial-submission `manual_review -> live`, `manual_review -> changes_required`, and `manual_review -> rejected` admin decision transitions. Phase 3F implements live harmless edits, material-edit pending revisions, and material-edit admin approval/request-changes/rejection while keeping the prior live representation available until approval.
 
 ## 9. Real-Time Socket.IO Contracts
 

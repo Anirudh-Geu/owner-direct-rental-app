@@ -50,7 +50,10 @@ export class AdminListingReviewService {
 
   async getDetail(listingId: string): Promise<AdminListingReviewDetail> {
     const snapshot = await this.requireReviewSnapshot(listingId);
-    if (snapshot.listing.status !== 'manual_review') {
+    if (
+      snapshot.listing.status !== 'manual_review' &&
+      snapshot.listing.pendingRevision?.status !== 'manual_review'
+    ) {
       throw new AppError(409, 'STATE_CONFLICT', 'Listing is not awaiting manual review', {
         currentStatus: snapshot.listing.status,
       });
@@ -119,25 +122,26 @@ export class AdminListingReviewService {
   private async toQueueItem(snapshot: ListingReviewSnapshot): Promise<AdminListingReviewQueueItem> {
     const media = await this.listActiveMedia(snapshot.listing);
     const cover = media.find((asset) => asset.guidedLabel === 'cover') ?? media[0];
+    const reviewListing = listingForReview(snapshot.listing);
     return {
       listingId: snapshot.listing.id,
-      category: snapshot.listing.category,
-      ...(snapshot.listing.draft.title ? { title: snapshot.listing.draft.title } : {}),
+      category: reviewListing.category,
+      ...(reviewListing.draft.title ? { title: reviewListing.draft.title } : {}),
       status: 'manual_review',
       version: snapshot.listing.version,
-      ...(snapshot.listing.submittedAt
-        ? { submittedAt: snapshot.listing.submittedAt.toISOString() }
+      ...(reviewListing.submittedAt
+        ? { submittedAt: reviewListing.submittedAt.toISOString() }
         : {}),
       updatedAt: snapshot.listing.updatedAt.toISOString(),
       location: {
-        ...(snapshot.listing.draft.location?.address?.city
-          ? { city: snapshot.listing.draft.location.address.city }
+        ...(reviewListing.draft.location?.address?.city
+          ? { city: reviewListing.draft.location.address.city }
           : {}),
-        ...(snapshot.listing.draft.location?.address?.locality
-          ? { locality: snapshot.listing.draft.location.address.locality }
+        ...(reviewListing.draft.location?.address?.locality
+          ? { locality: reviewListing.draft.location.address.locality }
           : {}),
-        ...(snapshot.listing.draft.location?.publicLocationLabel
-          ? { publicLocationLabel: snapshot.listing.draft.location.publicLocationLabel }
+        ...(reviewListing.draft.location?.publicLocationLabel
+          ? { publicLocationLabel: reviewListing.draft.location.publicLocationLabel }
           : {}),
       },
       publisher: await this.publisherSummary(snapshot),
@@ -154,14 +158,22 @@ export class AdminListingReviewService {
 
   private async toDetail(snapshot: ListingReviewSnapshot): Promise<AdminListingReviewDetail> {
     const media = await this.listActiveMedia(snapshot.listing);
+    const materialRevision = snapshot.listing.pendingRevision?.status === 'manual_review'
+      ? snapshot.listing.pendingRevision
+      : undefined;
+    const reviewListing = listingForReview(snapshot.listing);
     return {
+      reviewKind: materialRevision ? 'material_edit' : 'initial_submission',
       listing: {
-        ...toAdminReviewListingDto(snapshot.listing),
+        ...toAdminReviewListingDto(reviewListing),
         status: 'manual_review',
-        ...(snapshot.listing.submittedAt
-          ? { submittedAt: snapshot.listing.submittedAt.toISOString() }
+        ...(reviewListing.submittedAt
+          ? { submittedAt: reviewListing.submittedAt.toISOString() }
           : {}),
       },
+      ...(materialRevision ? { changedFields: materialRevision.changedFields } : {}),
+      ...(materialRevision ? { baseVersion: materialRevision.baseVersion } : {}),
+      ...(materialRevision ? { revisionId: materialRevision.id } : {}),
       publisher: await this.publisherSummary(snapshot),
       ...(snapshot.latestCheck ? { risk: toRiskDto(snapshot.latestCheck) } : {}),
       media: media.map((asset) => this.toMediaDto(asset)),
@@ -293,4 +305,16 @@ const stableJson = (value: unknown): string => {
       .join(',')}}`;
   }
   return JSON.stringify(value);
+};
+
+const listingForReview = (listing: StoredListing): StoredListing => {
+  if (listing.pendingRevision?.status !== 'manual_review') return listing;
+  return {
+    ...listing,
+    category: listing.pendingRevision.category,
+    draft: listing.pendingRevision.draft,
+    status: 'manual_review',
+    submittedAt: listing.pendingRevision.submittedAt,
+    updatedAt: listing.pendingRevision.updatedAt,
+  };
 };

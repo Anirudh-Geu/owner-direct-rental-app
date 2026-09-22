@@ -5,6 +5,10 @@ import type {
   AutomatedListingCheckProvider,
   AutomatedListingCheckDecision,
   AutomatedListingCheckReasonCode,
+  ListingEditChangedField,
+  ListingEditClass,
+  ListingEditSubmitResult,
+  ListingPendingRevisionStatus,
   ListingCategory,
   ListingDraftCreateRequest,
   ListingDraftUpdateRequest,
@@ -14,6 +18,23 @@ import type {
 } from '@rental/contracts';
 
 export type ListingDraftData = Omit<ListingDraftCreateRequest, 'category'>;
+
+export interface StoredPendingListingRevision {
+  id: string;
+  status: ListingPendingRevisionStatus;
+  draft: ListingDraftData;
+  category: ListingCategory;
+  baseVersion: number;
+  revisionVersion: number;
+  changedFields: ListingEditChangedField[];
+  automatedCheckRunId?: string;
+  checkResult?: AutomatedListingCheckDecision;
+  reasonCodes: AutomatedListingCheckReasonCode[];
+  messages: string[];
+  submittedAt: Date;
+  updatedAt: Date;
+  supersededAt?: Date;
+}
 
 export interface StoredListing {
   id: string;
@@ -26,6 +47,7 @@ export interface StoredListing {
   createIdempotencyKey?: string;
   declarationId?: string;
   latestAutomatedCheckRunId?: string;
+  pendingRevision?: StoredPendingListingRevision;
   submittedAt?: Date;
   liveAt?: Date;
   createdAt: Date;
@@ -50,7 +72,8 @@ export interface StoredAutomatedCheckRun {
   runId: string;
   propertyId: string;
   triggeredBy: string;
-  trigger: 'submit';
+  trigger: 'submit' | 'edit';
+  revisionId?: string;
   result: AutomatedListingCheckDecision;
   reasonCodes: AutomatedListingCheckReasonCode[];
   messages: string[];
@@ -83,7 +106,11 @@ export interface StoredListingAuditEvent {
     | 'state_transitioned'
     | 'publisher_declaration_recorded'
     | 'automated_check_completed'
-    | 'moderation_decision_applied';
+    | 'moderation_decision_applied'
+    | 'edit_revision_created'
+    | 'edit_revision_rejected'
+    | 'edit_revision_applied'
+    | 'edit_revision_cancelled';
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
@@ -117,6 +144,25 @@ export type ListingReviewDecisionStoredResult =
 
 export type ListingReviewDecisionPersistResult =
   | { ok: true; stored: ListingReviewDecisionStoredResult }
+  | { ok: false; reason: 'idempotency_conflict' | 'in_progress' };
+
+export type ListingEditStoredResult =
+  | { ok: true; status: number; data: ListingEditSubmitResult; listing: StoredListing }
+  | {
+      ok: false;
+      status: number;
+      code:
+        | 'VALIDATION_FAILED'
+        | 'VERSION_CONFLICT'
+        | 'STATE_CONFLICT'
+        | 'NOT_FOUND'
+        | 'IDEMPOTENCY_CONFLICT';
+      message: string;
+      details?: unknown;
+    };
+
+export type ListingEditPersistResult =
+  | { ok: true; stored: ListingEditStoredResult }
   | { ok: false; reason: 'idempotency_conflict' | 'in_progress' };
 
 export class InvalidReviewCursorError extends Error {
@@ -159,7 +205,8 @@ export interface PublisherDeclarationInput {
 export interface AutomatedCheckRunInput {
   propertyId: string;
   triggeredBy: string;
-  trigger: 'submit';
+  trigger: 'submit' | 'edit';
+  revisionId?: string;
   result: AutomatedListingCheckDecision;
   reasonCodes: AutomatedListingCheckReasonCode[];
   evidence: Record<string, unknown>;
@@ -214,6 +261,27 @@ export interface ListingRepository {
     expectedVersion: number;
     draft: ListingDraftData;
     category: ListingCategory;
+  }): Promise<ListingDraftUpdateResult>;
+  submitListingEdit(input: {
+    ownerId: string;
+    listingId: string;
+    idempotencyKey: string;
+    requestFingerprint: string;
+    expectedVersion: number;
+    expectedMediaOrderVersion?: number;
+    draft: ListingDraftData;
+    category: ListingCategory;
+    classification: ListingEditClass;
+    changedFields: ListingEditChangedField[];
+    checkProvider: AutomatedListingCheckProvider;
+    fingerprintPepper: string;
+    correlationId?: string;
+  }): Promise<ListingEditPersistResult>;
+  cancelPendingListingRevision(input: {
+    ownerId: string;
+    listingId: string;
+    expectedVersion: number;
+    correlationId?: string;
   }): Promise<ListingDraftUpdateResult>;
   submitListing(input: {
     ownerId: string;

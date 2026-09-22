@@ -2,9 +2,11 @@ import { Router, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import {
   IdempotencyKeySchema,
+  CancelPendingListingRevisionRequestSchema,
   ListingCategorySchema,
   ListingDraftCreateRequestSchema,
   ListingDraftUpdateRequestSchema,
+  ListingEditSubmitRequestSchema,
   PublisherDeclarationAcceptanceRequestSchema,
   getListingRequiredFieldMatrix,
 } from '@rental/contracts';
@@ -29,11 +31,10 @@ export const createListingRouter = (
   provider: AuthenticationProvider,
   sessions: SessionService,
   repository: ListingRepository,
-  _mediaRepository: MediaRepository,
+  mediaRepository: MediaRepository,
 ) => {
-  void _mediaRepository;
   const router = Router();
-  const service = new ListingService(repository, env);
+  const service = new ListingService(repository, mediaRepository, env);
   const auth = authenticate(provider, sessions);
   const publisherGate = [
     auth,
@@ -81,6 +82,33 @@ export const createListingRouter = (
     }
   });
 
+  router.get('/listings/:id/edit-state', listingRateLimit, ...publisherGate, async (req, res, next) => {
+    try {
+      const data = await service.getEditableState(req.user!, routeParam(req.params.id));
+      res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get(
+    '/listings/:id/revisions/pending',
+    listingRateLimit,
+    ...publisherGate,
+    async (req, res, next) => {
+      try {
+        const listing = await service.getOwned(req.user!, routeParam(req.params.id));
+        res.json({
+          ok: true,
+          data: { pendingRevision: listing.pendingRevision ?? null },
+          meta: { correlationId: req.correlationId },
+        });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.patch(
     '/listings/:id',
     listingRateLimit,
@@ -120,6 +148,50 @@ export const createListingRouter = (
           context,
         );
         res.json({ ok: true, data: { submission: result }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/listings/:id/edit',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const input = ListingEditSubmitRequestSchema.parse(req.body);
+        const idempotencyKey = IdempotencyKeySchema.parse(req.header('idempotency-key'));
+        const edit = await service.submitEdit(
+          req.user!,
+          routeParam(req.params.id),
+          input,
+          idempotencyKey,
+          { correlationId: req.correlationId },
+        );
+        res.json({ ok: true, data: { edit }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.post(
+    '/listings/:id/revisions/pending/cancel',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const input = CancelPendingListingRevisionRequestSchema.parse(req.body);
+        const listing = await service.cancelPendingEdit(
+          req.user!,
+          routeParam(req.params.id),
+          input,
+          req.correlationId,
+        );
+        res.json({ ok: true, data: { listing }, meta: { correlationId: req.correlationId } });
       } catch (error) {
         next(error);
       }
