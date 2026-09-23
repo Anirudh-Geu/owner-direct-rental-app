@@ -1,17 +1,3 @@
-import type {
-  PublicCostDto,
-  PublicListingDetailsDto,
-  PublicListingDto,
-  PublicListingFilters,
-  PublicListingPoliciesDto,
-  PublicListingQuery,
-  PublicMapPointDto,
-  PublicMapQuery,
-  PublicMediaDto,
-  SavedSearchCreateRequest,
-  SavedSearchPatchRequest,
-  MediaProvider,
-} from '@rental/contracts';
 import {
   FavoriteListingDtoSchema,
   PublicListingDetailResponseSchema,
@@ -23,6 +9,18 @@ import {
   PublicMediaDtoSchema,
   SavedSearchDtoSchema,
   SavedSearchListResponseSchema,
+  type MediaProvider,
+  type PublicCostDto,
+  type PublicListingDetailsDto,
+  type PublicListingDto,
+  type PublicListingFilters,
+  type PublicListingPoliciesDto,
+  type PublicListingQuery,
+  type PublicMapPointDto,
+  type PublicMapQuery,
+  type PublicMediaDto,
+  type SavedSearchCreateRequest,
+  type SavedSearchPatchRequest,
 } from '@rental/contracts';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
@@ -99,10 +97,10 @@ export class DiscoveryService {
     try {
       const page = await this.discovery.listFavorites({ userId: user.id, ...input });
       const results = await Promise.all(page.results.map((favorite) => this.favoriteDto(favorite)));
-    return {
-      results: results.map((favorite) => FavoriteListingDtoSchema.parse(favorite)),
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-    };
+      return {
+        results: results.map((favorite) => FavoriteListingDtoSchema.parse(favorite)),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      };
     } catch (error) {
       if (error instanceof InvalidDiscoveryCursorError) {
         throw new AppError(400, 'VALIDATION_FAILED', 'Cursor is invalid');
