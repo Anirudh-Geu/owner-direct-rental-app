@@ -39,7 +39,7 @@ Use synthetic data only in local/dev. The API is at `http://localhost:3000/api/v
 
 ## Environment and credentials
 
-All variable names and safe local examples are in root/app `.env.example` files. Never commit `.env` files. Firebase production auth later requires a project ID and server-side service identity (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`). Phase 2/provider work will additionally require configured Google Maps, Cloudinary, Firebase client, analytics, and Sentry credentials. Support/grievance contacts, public URLs, package IDs, app name, and provider budgets must be supplied per environment.
+All variable names and safe local examples are in root/app `.env.example` files. Never commit `.env` files. Firebase production auth requires a project ID and server-side service identity (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`). Listing media requires Cloudinary configuration in staging/production. Phase 4 discovery uses existing approximate listing coordinates and does not require a native map SDK key; future native maps, autocomplete, geocoding, directions, analytics, Sentry, and saved-search alert delivery still require provider configuration. Support/grievance contacts, public URLs, package IDs, app name, and provider budgets must be supplied per environment.
 
 ## Scope
 

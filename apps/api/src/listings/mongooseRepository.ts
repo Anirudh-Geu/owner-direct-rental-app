@@ -1,4 +1,11 @@
-import mongoose, { Schema, Types, model, type Model, type PipelineStage } from 'mongoose';
+import mongoose, {
+  Schema,
+  Types,
+  model,
+  type FilterQuery,
+  type Model,
+  type PipelineStage,
+} from 'mongoose';
 import {
   type AdminListingReviewDecision,
   type AdminListingReviewFilters,
@@ -11,12 +18,14 @@ import {
   type ListingSubmissionResult,
   type ListingCategory,
   type ListingState,
+  type PublicListingQuery,
+  type PublicMapQuery,
   type PublisherRole,
 } from '@rental/contracts';
 import { opaqueId } from '../auth/hash.js';
 import { getMediaModels, toStoredMediaAsset } from '../media/mongooseRepository.js';
 import { fingerprintForListing } from './fingerprints.js';
-import { InvalidReviewCursorError } from './repository.js';
+import { InvalidPublicListingCursorError, InvalidReviewCursorError } from './repository.js';
 import type {
   ListingDraftData,
   ListingRepository,
@@ -55,6 +64,7 @@ interface PropertyDocument {
     approximatePoint?: { type: 'Point'; coordinates: [number, number] };
     city?: string;
     locality?: string;
+    state?: string;
   };
   createdAt: Date;
   updatedAt: Date;
@@ -362,6 +372,7 @@ const propertySchema = new Schema<PropertyDocument>(
       approximatePoint: pointSchema,
       city: String,
       locality: String,
+      state: String,
     },
   },
   { timestamps: true, collection: 'properties' },
@@ -371,6 +382,33 @@ propertySchema.index({ status: 1, category: 1, updatedAt: -1 });
 propertySchema.index({ status: 1, category: 1, submittedAt: 1, _id: 1 });
 propertySchema.index({ status: 1, category: 1, submittedAt: -1, _id: -1 });
 propertySchema.index({ status: 1, 'location.city': 1, category: 1 });
+propertySchema.index({ status: 1, updatedAt: -1, _id: -1 });
+propertySchema.index({ status: 1, updatedAt: 1, _id: 1 });
+propertySchema.index({ status: 1, 'draft.cost.baseRentRupees': 1, updatedAt: -1, _id: -1 });
+propertySchema.index({ status: 1, 'draft.details.availabilityDate': 1, updatedAt: -1, _id: -1 });
+propertySchema.index({ status: 1, 'draft.amenities': 1, updatedAt: -1, _id: -1 });
+propertySchema.index(
+  {
+    'draft.title': 'text',
+    'draft.description': 'text',
+    'draft.amenities': 'text',
+    'location.city': 'text',
+    'location.locality': 'text',
+    'location.state': 'text',
+    'draft.location.publicLocationLabel': 'text',
+  },
+  {
+    name: 'public_listing_text',
+    weights: {
+      'draft.title': 8,
+      'draft.location.publicLocationLabel': 5,
+      'location.locality': 4,
+      'location.city': 3,
+      'draft.amenities': 2,
+      'draft.description': 1,
+    },
+  },
+);
 propertySchema.index({ 'location.approximatePoint': '2dsphere' });
 propertySchema.index({ ownerId: 1, createIdempotencyKey: 1 }, { unique: true, sparse: true });
 propertySchema.index({ _id: 1, ownerId: 1, version: 1 });
@@ -653,6 +691,107 @@ export class MongooseListingRepository implements ListingRepository {
     if (!Types.ObjectId.isValid(id)) return null;
     const record = await this.models.Property.findById(id).lean<PropertyDocument | null>();
     return record ? toStoredListing(record) : null;
+  }
+
+  async findLivePublicListingById(id: string) {
+    if (!Types.ObjectId.isValid(id)) return null;
+    const record = await this.models.Property.findOne({
+      _id: id,
+      status: 'live',
+    }).lean<PropertyDocument | null>();
+    return record ? toStoredListing(record) : null;
+  }
+
+  async listPublicListings(input: PublicListingQuery) {
+    const filter = publicMongoFilter(input);
+    const cursor = input.cursor ? decodePublicCursor(input.cursor) : undefined;
+    if (cursor && cursor.sort !== input.sort) throw new InvalidPublicListingCursorError();
+
+    if (input.sort === 'relevance' && input.q) {
+      const pipeline: PipelineStage[] = [
+        { $match: { ...filter, $text: { $search: input.q } } },
+        { $addFields: { searchScore: { $meta: 'textScore' } } },
+      ];
+      if (cursor) {
+        pipeline.push({ $match: relevanceCursorMatch(cursor) });
+      }
+      pipeline.push(
+        { $sort: { searchScore: -1, updatedAt: -1, _id: -1 } },
+        { $limit: input.limit + 1 },
+      );
+      const records = await this.models.Property.aggregate<
+        PropertyDocument & { searchScore: number }
+      >(pipeline).collation({ locale: 'en', strength: 2 });
+      const page = records.slice(0, input.limit);
+      const last = page.at(-1);
+      return {
+        results: page.map(toStoredListing),
+        ...(records.length > input.limit && last
+          ? {
+              nextCursor: encodePublicCursor({
+                id: last._id.toString(),
+                sort: input.sort,
+                updatedAt: last.updatedAt,
+                score: last.searchScore,
+              }),
+            }
+          : {}),
+      };
+    }
+
+    const records = await this.models.Property.find({
+      ...filter,
+      ...(input.q ? { $text: { $search: input.q } } : {}),
+      ...(cursor ? publicCursorFilter(cursor, input.sort) : {}),
+    })
+      .sort(publicSort(input.sort))
+      .limit(input.limit + 1)
+      .collation({ locale: 'en', strength: 2 })
+      .lean<PropertyDocument[]>();
+    const page = records.slice(0, input.limit);
+    const last = page.at(-1);
+    return {
+      results: page.map(toStoredListing),
+      ...(records.length > input.limit && last
+        ? {
+            nextCursor: encodePublicCursor({
+              id: last._id.toString(),
+              sort: input.sort,
+              updatedAt: last.updatedAt,
+              score: 0,
+            }),
+          }
+        : {}),
+    };
+  }
+
+  async listPublicMapListings(input: PublicMapQuery) {
+    const filter = {
+      ...publicMongoFilter(input),
+      'location.approximatePoint': { $exists: true },
+      ...mapBoundingFilter(input),
+    };
+    if (
+      input.latitude !== undefined &&
+      input.longitude !== undefined &&
+      input.radiusKm !== undefined
+    ) {
+      const [firstStage, ...restStages] = nearMapPipeline(input, filter);
+      if (!firstStage) return [];
+      const records = await this.models.Property.aggregate<PropertyDocument>([
+        firstStage,
+        ...restStages,
+        { $sort: { updatedAt: -1, _id: -1 } },
+        { $limit: input.limit },
+      ]).collation({ locale: 'en', strength: 2 });
+      return records.map(toStoredListing);
+    }
+    const records = await this.models.Property.find(filter)
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(input.limit)
+      .collation({ locale: 'en', strength: 2 })
+      .lean<PropertyDocument[]>();
+    return records.map(toStoredListing);
   }
 
   async findListingByCreateIdempotencyKey(ownerId: string, key: string) {
@@ -2264,6 +2403,174 @@ const decodeReviewCursor = (cursor: string): { submittedAt: string; id: string }
   throw new InvalidReviewCursorError();
 };
 
+const encodePublicCursor = (input: {
+  id: string;
+  sort: PublicListingQuery['sort'];
+  updatedAt: Date;
+  score: number;
+}) =>
+  Buffer.from(
+    JSON.stringify({
+      v: 1,
+      id: input.id,
+      sort: input.sort,
+      updatedAt: input.updatedAt.toISOString(),
+      score: input.score,
+    }),
+    'utf8',
+  ).toString('base64url');
+
+const decodePublicCursor = (
+  cursor: string,
+): { id: string; sort: PublicListingQuery['sort']; updatedAt: Date; score: number } => {
+  try {
+    const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as {
+      v?: unknown;
+      id?: unknown;
+      sort?: unknown;
+      updatedAt?: unknown;
+      score?: unknown;
+    };
+    if (
+      parsed.v === 1 &&
+      typeof parsed.id === 'string' &&
+      Types.ObjectId.isValid(parsed.id) &&
+      (parsed.sort === 'newest' || parsed.sort === 'oldest' || parsed.sort === 'relevance') &&
+      typeof parsed.updatedAt === 'string' &&
+      Number.isFinite(Date.parse(parsed.updatedAt)) &&
+      typeof parsed.score === 'number'
+    ) {
+      return {
+        id: parsed.id,
+        sort: parsed.sort,
+        updatedAt: new Date(parsed.updatedAt),
+        score: parsed.score,
+      };
+    }
+  } catch {
+    throw new InvalidPublicListingCursorError();
+  }
+  throw new InvalidPublicListingCursorError();
+};
+
+const publicMongoFilter = (
+  input: Partial<PublicListingQuery & PublicMapQuery>,
+): FilterQuery<PropertyDocument> => {
+  const filter: FilterQuery<PropertyDocument> = { status: 'live' };
+  if (input.city) filter['location.city'] = input.city;
+  if (input.locality) filter['location.locality'] = input.locality;
+  if (input.state) filter['location.state'] = input.state;
+  if (input.category) filter.category = input.category;
+  if (input.minRent !== undefined || input.maxRent !== undefined) {
+    filter['draft.cost.baseRentRupees'] = {
+      ...(input.minRent !== undefined ? { $gte: input.minRent } : {}),
+      ...(input.maxRent !== undefined ? { $lte: input.maxRent } : {}),
+    };
+  }
+  if (input.amenities?.length) filter['draft.amenities'] = { $all: input.amenities };
+  if (input.furnishing) filter['draft.details.furnishing'] = input.furnishing;
+  if (input.tenantPreference?.length) {
+    filter['draft.policies.tenantPreference'] = { $in: input.tenantPreference };
+  }
+  if (input.availableOnOrBefore) {
+    filter['draft.details.availabilityDate'] = { $lte: input.availableOnOrBefore };
+  }
+  if (input.bhk !== undefined) filter['draft.details.bhk'] = input.bhk;
+  if (input.minAvailableBeds !== undefined) {
+    filter['draft.details.availableBeds'] = { $gte: input.minAvailableBeds };
+  }
+  if (input.roomAvailable !== undefined) {
+    filter['draft.details.roomAvailable'] = input.roomAvailable;
+  }
+  if (input.bedAvailable !== undefined) {
+    filter['draft.details.bedAvailable'] = input.bedAvailable;
+  }
+  if (input.unitAvailable !== undefined) {
+    filter['draft.details.unitAvailable'] = input.unitAvailable;
+  }
+  if (input.publisherType) {
+    filter.publisherRole = input.publisherType === 'pg_manager' ? 'pg_manager' : 'property_owner';
+  }
+  if (input.zeroBrokerageOnly) filter['draft.zeroBrokerageClaimed'] = true;
+  return filter;
+};
+
+const publicSort = (sort: PublicListingQuery['sort']) =>
+  sort === 'oldest' ? ({ updatedAt: 1, _id: 1 } as const) : ({ updatedAt: -1, _id: -1 } as const);
+
+const publicCursorFilter = (
+  cursor: ReturnType<typeof decodePublicCursor>,
+  sort: PublicListingQuery['sort'],
+): FilterQuery<PropertyDocument> => {
+  const id = new Types.ObjectId(cursor.id);
+  return sort === 'oldest'
+    ? { $or: [{ updatedAt: { $gt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, _id: { $gt: id } }] }
+    : { $or: [{ updatedAt: { $lt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, _id: { $lt: id } }] };
+};
+
+const relevanceCursorMatch = (
+  cursor: ReturnType<typeof decodePublicCursor>,
+): PipelineStage.Match['$match'] => ({
+  $or: [
+    { searchScore: { $lt: cursor.score } },
+    { searchScore: cursor.score, updatedAt: { $lt: cursor.updatedAt } },
+    {
+      searchScore: cursor.score,
+      updatedAt: cursor.updatedAt,
+      _id: { $lt: new Types.ObjectId(cursor.id) },
+    },
+  ],
+});
+
+const mapBoundingFilter = (input: PublicMapQuery): FilterQuery<PropertyDocument> => {
+  if (
+    input.north === undefined ||
+    input.south === undefined ||
+    input.east === undefined ||
+    input.west === undefined
+  ) {
+    return {};
+  }
+  const box = (west: number, east: number) => ({
+    'location.approximatePoint': {
+      $geoWithin: {
+        $box: [
+          [west, input.south],
+          [east, input.north],
+        ],
+      },
+    },
+  });
+  if (input.west <= input.east) return box(input.west, input.east);
+  return { $or: [box(input.west, 180), box(-180, input.east)] };
+};
+
+const nearMapPipeline = (
+  input: PublicMapQuery,
+  query: FilterQuery<PropertyDocument>,
+): PipelineStage[] => {
+  if (
+    input.latitude === undefined ||
+    input.longitude === undefined ||
+    input.radiusKm === undefined
+  ) {
+    return [];
+  }
+  return [{
+    $geoNear: {
+      near: {
+        type: 'Point',
+        coordinates: [input.longitude, input.latitude],
+      },
+      distanceField: 'distanceMeters',
+      spherical: true,
+      maxDistance: (input.radiusKm ?? 0) * 1000,
+      key: 'location.approximatePoint',
+      query,
+    },
+  }];
+};
+
 const reviewSubmittedAt = (listing: StoredListing) =>
   listing.pendingRevision?.status === 'manual_review'
     ? listing.pendingRevision.submittedAt
@@ -2280,6 +2587,7 @@ const locationIndexFields = (draft: ListingDraftData): PropertyDocument['locatio
     ...(coordinates ? { approximatePoint: { type: 'Point', coordinates } } : {}),
     ...(draft.location?.address?.city ? { city: draft.location.address.city } : {}),
     ...(draft.location?.address?.locality ? { locality: draft.location.address.locality } : {}),
+    ...(draft.location?.address?.state ? { state: draft.location.address.state } : {}),
   };
 };
 

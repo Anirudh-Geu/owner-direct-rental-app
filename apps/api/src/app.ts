@@ -22,6 +22,9 @@ import type { MediaRepository } from './media/repository.js';
 import { InMemoryMediaRepository } from './media/memoryRepository.js';
 import { FakeMediaProvider } from './media/fakeProvider.js';
 import { createMediaRouter } from './media/routes.js';
+import type { DiscoveryRepository } from './discovery/repository.js';
+import { InMemoryDiscoveryRepository } from './discovery/memoryRepository.js';
+import { createDiscoveryRouter } from './discovery/routes.js';
 
 export const createApp = (
   env: Environment,
@@ -33,6 +36,7 @@ export const createApp = (
     ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
     maxBytes: env.MEDIA_MAX_BYTES,
   }),
+  discoveryRepository: DiscoveryRepository = new InMemoryDiscoveryRepository(),
 ) => {
   const app = express();
   const sessions = new SessionService(repository, env);
@@ -75,6 +79,16 @@ export const createApp = (
       listingRepository,
       mediaRepository,
       mediaProvider,
+    ),
+  );
+  router.use(
+    createDiscoveryRouter(
+      auth,
+      sessions,
+      listingRepository,
+      mediaRepository,
+      mediaProvider,
+      discoveryRepository,
     ),
   );
   router.use(createListingRouter(env, auth, sessions, listingRepository, mediaRepository));

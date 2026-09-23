@@ -83,18 +83,34 @@ Self-service role switching is limited to seeker, owner, and PG manager. Moderat
 
 ## 4. Discovery
 
-| Method | Path                      | Auth   | Request                            | Response                                                                    |
-| ------ | ------------------------- | ------ | ---------------------------------- | --------------------------------------------------------------------------- |
-| GET    | `/search`                 | Public | filters/sort/cursor                | `{ results: PropertyCardDto[], countEstimate, appliedFilters, nextCursor }` |
-| GET    | `/properties/:id`         | Public | none                               | `{ property: PublicPropertyDto }`                                           |
-| GET    | `/properties/:id/similar` | Public | cursor params                      | `{ results: PropertyCardDto[], nextCursor }`                                |
-| POST   | `/favorites/:propertyId`  | Seeker | none                               | `{ favorite }`                                                              |
-| DELETE | `/favorites/:propertyId`  | Seeker | none                               | `{ removed: true }`                                                         |
-| GET    | `/favorites`              | Seeker | cursor params                      | `{ results, nextCursor }`                                                   |
-| GET    | `/saved-searches`         | Seeker | none                               | `{ savedSearches }`                                                         |
-| POST   | `/saved-searches`         | Seeker | `{ query, filters, alertCadence }` | `{ savedSearch }`                                                           |
-| PATCH  | `/saved-searches/:id`     | Seeker | patch                              | `{ savedSearch }`                                                           |
-| DELETE | `/saved-searches/:id`     | Seeker | none                               | `{ removed: true }`                                                         |
+Phase 4 implements public discovery under `/api/v1` from the authoritative approved live listing representation only. Pending material revisions are never used for public results until approved.
+
+| Method | Path                         | Auth   | Request | Response |
+| ------ | ---------------------------- | ------ | ------- | -------- |
+| GET    | `/listings/discover`         | Public | query filters, `sort`, `limit`, `cursor` | `{ results: PublicListingDto[], appliedFilters, nextCursor? }` |
+| GET    | `/listings/search`           | Public | query filters, text `q`, `sort`, `limit`, `cursor` | `{ results: PublicListingDto[], appliedFilters, nextCursor? }` |
+| GET    | `/listings/:id/public`       | Public | listing ID | `{ listing: PublicListingDto & { media: PublicMediaDto[] } }` |
+| GET    | `/listings/:id/public/media` | Public | listing ID | `{ results: PublicMediaDto[], coverPhoto? }` |
+| GET    | `/listings/map`              | Public | filters plus bounding box or nearby radius | `{ results: PublicMapPointDto[], appliedFilters }` |
+| POST   | `/me/favorites/:listingId`   | Seeker | none | `{ favorite: FavoriteListingDto }` |
+| DELETE | `/me/favorites/:listingId`   | Seeker | none | `{ removed: true }` |
+| GET    | `/me/favorites`              | Seeker | `limit`, `cursor` | `{ results: FavoriteListingDto[], nextCursor? }` |
+| POST   | `/me/saved-searches`         | Seeker | `{ name, filters }` | `{ savedSearch: SavedSearchDto }` |
+| GET    | `/me/saved-searches`         | Seeker | none | `{ results: SavedSearchDto[], limit }` |
+| PATCH  | `/me/saved-searches/:id`     | Seeker | `{ expectedVersion, name?, filters? }` | `{ savedSearch: SavedSearchDto }` |
+| DELETE | `/me/saved-searches/:id`     | Seeker | none | `{ removed: true }` |
+
+Public filters: `city`, `locality`, `state`, `category`, `minRent`, `maxRent`, `amenities`, `furnishing`, `tenantPreference`, `availableOnOrBefore`, `bhk`, `minAvailableBeds`, `roomAvailable`, `bedAvailable`, `unitAvailable`, `publisherType`, `zeroBrokerageOnly`, and text `q` for search/discover. Text search accepts bounded plain text only and is not executed as a user-controlled regular expression. `sort` is `newest`, `oldest`, or `relevance`; `/listings/search` defaults to relevance when `q` is supplied.
+
+Cursor behavior: cursors are opaque base64url tokens containing only pagination metadata. Clients must not inspect or construct them. Malformed, oversized, or sort-mismatched cursors return `400 VALIDATION_FAILED`.
+
+Map behavior: bounding boxes require `north`, `south`, `east`, and `west`; boxes where `west > east` are treated as antimeridian-spanning. Nearby search requires `latitude`, `longitude`, and `radiusKm`; radius is capped at 25 km. Map responses return only the existing approximate public point.
+
+`PublicListingDto` includes only listing ID, category, `status=live`, title, safe description, public location label, city/locality/state, approximate coordinates, public cost fields, amenities, public details, safe policies, publisher type (`owner` or `pg_manager`), zero-brokerage indicator/label, cover photo, optional media, live timestamp, version, and updated timestamp. It excludes exact/private address lines, postal code, owner IDs, internal actor IDs, phone numbers, fingerprints/duplicate signals, provider asset/public IDs, auth/session data, audit events, internal evidence, pending revisions, moderation notes, and unpublished drafts.
+
+Favorites are unique by seeker/listing. Adding/removing is idempotent. A favorite does not make a non-live listing accessible: if a favorited listing becomes non-live, `GET /me/favorites` returns `listing: null`, `hidden: true`, and `hiddenReason: "not_live"` for that row.
+
+Saved searches persist only normalized validated filters, have bounded names, are owned by the seeker, are limited to 25 per user, and use optimistic `expectedVersion` on updates. Mongo enforces the per-user limit with unique user-local quota slots so concurrent creates across API processes cannot persist a 26th row; the losing request returns `400 VALIDATION_FAILED` with `limit` details. Deleting a saved search frees capacity. Saved-search alert delivery is deferred.
 
 ## 5. Owner Listings, Units, and Media
 

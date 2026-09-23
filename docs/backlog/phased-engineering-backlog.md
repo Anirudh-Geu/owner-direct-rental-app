@@ -118,6 +118,8 @@ Exit criteria:
 - List/map parity tests pass.
 - Saved-search alerts operate on approved live listings only.
 
+Phase 4 status note: public live-only discovery/search/detail/media/map APIs are implemented under `/api/v1/listings/*` with strict filters, bounded cursor pagination, relevance/newest/oldest ordering, no user-controlled regexes, approximate geospatial map queries, and schema-validated public-safe DTO projection. Authenticated seeker favorites and saved searches are implemented with uniqueness, hidden-favorite behavior for non-live listings, ownership checks, a database-enforced 25-search limit, and optimistic saved-search updates. Mobile now includes Explore, list/map view, filters, listing cards, detail/gallery, favorites, and saved-search management with English/Hindi strings. Saved-search alert delivery, native clustered maps, Google Maps autocomplete/service-area/directions provider work, recent offline results, owner profile depth, search load testing on staged inventory, and broader owner operations remain deferred.
+
 ## Phase 5 Owner Operations and Inventory
 
 Dependencies: Phase 3, Phase 4.

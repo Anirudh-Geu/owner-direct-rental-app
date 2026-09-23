@@ -35,6 +35,8 @@ The first public release uses a polished accessible light theme. Full dark mode 
 | Recently viewed | Return to viewed listings | Open/clear | Empty |
 | Zero-results | Capture demand | Save search, broaden filters | Honest no-match copy |
 
+Phase 4 implementation note: mobile now includes an Explore route with search, city/rent/category/zero-brokerage filters, list/map segmented view, paginated cards, pull-to-refresh, loading/error/empty states, save-search action, and favorite toggles. The map view is currently provider-free and displays approximate map points as a scannable coordinate/location list; native clustered map rendering and Google Maps configuration remain deferred. Favorites and Saved searches screens are implemented for authenticated seekers. Saved-search alert cadence/delivery, recent-results offline cache, location autocomplete, owner profile depth, share/report/contact/chat/visit entry points, and native map clustering remain later work.
+
 ### 1.3 Seeker Decision
 
 | Screen | Purpose | Primary actions | Required states |
@@ -44,6 +46,8 @@ The first public release uses a polished accessible light theme. Full dark mode 
 | Cost breakdown | Understand total cost | Expand charges | Missing optional charges, validation display |
 | Trust details | Explain self-declared trust signals | View meanings for self-declared role, phone verified, zero brokerage claimed, availability date | No verified-owner or safety-guarantee wording |
 | Owner profile | Understand owner reliability | Start contact/chat | No ratings until eligible |
+
+Phase 4 implementation note: mobile listing detail now shows the ordered photo gallery, rent, safe public location, approximate coordinates, public details, amenities, zero-brokerage label, publisher type, and favorite/unfavorite. It intentionally does not show exact private address or contact information. Contact/chat/visit/report/share flows remain later phases.
 | Share sheet | Share property | Native share | Link failure |
 | Report listing/media | Submit issue | Choose category, attach optional photo/screenshot | Validation, success, rate-limit |
 
