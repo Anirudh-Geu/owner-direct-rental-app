@@ -74,6 +74,8 @@ export const amenitiesCatalog = [
   { key: 'lift', label: 'Lift' },
 ] as const;
 
+export const availabilityDateValidationMessage = 'Enter a valid date in YYYY-MM-DD format';
+
 export const createInitialDraft = (category: ListingCategory = 'flat'): ListingWizardDraft => ({
   category,
   location: {
@@ -271,6 +273,29 @@ export class NavigationAuthorizationController {
 
 export const canSubmitWithSaveState = (state: SaveState) =>
   state !== 'retry' && state !== 'conflict' && state !== 'saving' && state !== 'dirty';
+
+export const availabilityDateInput = (value?: string) => (value ? value.slice(0, 10) : '');
+
+export const parseAvailabilityDateInput = (
+  input: string,
+): { ok: true; isoDate: string | undefined } | { ok: false; error: string } => {
+  const value = input.trim();
+  if (!value) return { ok: true, isoDate: undefined };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return { ok: false, error: availabilityDateValidationMessage };
+  }
+  const [yearText, monthText, dayText] = value.split('-');
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  const isCalendarDate =
+    parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day;
+  if (!isCalendarDate) return { ok: false, error: availabilityDateValidationMessage };
+  return { ok: true, isoDate: `${value}T00:00:00.000Z` };
+};
 
 export const guardedSubmit = <TResult>(input: {
   autosave: Pick<ListingAutosaveController, 'flush' | 'state' | 'version'>;

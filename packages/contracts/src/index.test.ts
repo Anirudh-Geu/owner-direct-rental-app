@@ -4,6 +4,7 @@ import {
   CompleteListingPhotoUploadRequestSchema,
   HealthDataSchema,
   ListingDraftCreateRequestSchema,
+  ListingDraftUpdateRequestSchema,
   OwnerListingDtoSchema,
   OwnerMediaDtoSchema,
   PublicListingDtoSchema,
@@ -162,6 +163,21 @@ describe('Phase 3A listing contracts', () => {
 
     expect(parsed.draft).toEqual({});
     expect(parsed.draft.title).toBeUndefined();
+  });
+
+  it('rejects impossible listing availability dates', () => {
+    expect(
+      ListingDraftUpdateRequestSchema.safeParse({
+        version: 1,
+        details: { availabilityDate: '2026-02-30T00:00:00.000Z' },
+      }).success,
+    ).toBe(false);
+    expect(
+      ListingDraftUpdateRequestSchema.safeParse({
+        version: 1,
+        details: { availabilityDate: '2026-02-28T00:00:00.000Z' },
+      }).success,
+    ).toBe(true);
   });
 
   it('keeps private address out of public DTOs', () => {

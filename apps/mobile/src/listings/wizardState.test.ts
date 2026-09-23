@@ -4,6 +4,7 @@ import {
   ListingAutosaveController,
   NavigationAuthorizationController,
   SubmissionController,
+  availabilityDateInput,
   canSubmitWithSaveState,
   createInitialDraft,
   createSubmissionBody,
@@ -13,6 +14,7 @@ import {
   hasPublisherAccess,
   missingGuidedPhotoLabels,
   ownerFacingSubmissionMessage,
+  parseAvailabilityDateInput,
   shouldConfirmNavigation,
   toUpdateRequest,
   visibleDetailFieldsForCategory,
@@ -120,6 +122,65 @@ describe('Phase 3D wizard access and field progress', () => {
     expect(request.version).toBe(3);
     expect(JSON.stringify(request)).not.toContain('addressLine1');
     expect(JSON.stringify(request)).not.toContain('""');
+  });
+
+  it('serializes valid availability date entry for autosave', () => {
+    const parsed = parseAvailabilityDateInput('2026-10-01');
+    expect(parsed).toEqual({ ok: true, isoDate: '2026-10-01T00:00:00.000Z' });
+    expect(availabilityDateInput('2026-10-01T00:00:00.000Z')).toBe('2026-10-01');
+  });
+
+  it('rejects availability dates that are not YYYY-MM-DD', () => {
+    expect(parseAvailabilityDateInput('2026/10/01')).toEqual({
+      ok: false,
+      error: 'Enter a valid date in YYYY-MM-DD format',
+    });
+    expect(parseAvailabilityDateInput('1TT00T0T0T')).toEqual({
+      ok: false,
+      error: 'Enter a valid date in YYYY-MM-DD format',
+    });
+  });
+
+  it('rejects impossible availability dates', () => {
+    expect(parseAvailabilityDateInput('2026-02-30')).toEqual({
+      ok: false,
+      error: 'Enter a valid date in YYYY-MM-DD format',
+    });
+  });
+
+  it('allows correcting an invalid availability date', () => {
+    expect(parseAvailabilityDateInput('2026-02-30').ok).toBe(false);
+    expect(parseAvailabilityDateInput('2026-02-28')).toEqual({
+      ok: true,
+      isoDate: '2026-02-28T00:00:00.000Z',
+    });
+  });
+
+  it('autosaves a valid Step 4 date and leaves the wizard ready to continue to Step 5', async () => {
+    const savedPayloads: ListingWizardDraft[] = [];
+    const save = vi.fn(async (draft: ListingWizardDraft, version: number) => {
+      savedPayloads.push(draft);
+      return { draft, version: version + 1 };
+    });
+    const controller = new ListingAutosaveController(
+      { draft: createInitialDraft('flat'), version: 1 },
+      save,
+      { debounceMs: 0 },
+    );
+    const parsed = parseAvailabilityDateInput('2026-10-01');
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('Expected test date to be valid');
+
+    controller.edit({
+      ...controller.draft,
+      details: { ...controller.draft.details, availabilityDate: parsed.isoDate },
+    });
+    await controller.flush();
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(savedPayloads[0]?.details?.availabilityDate).toBe('2026-10-01T00:00:00.000Z');
+    expect(controller.state).toBe('saved');
+    expect(canSubmitWithSaveState(controller.state)).toBe(true);
   });
 });
 
@@ -409,7 +470,7 @@ describe('Phase 3D recovery and navigation helpers', () => {
 
   it('authorizes exactly one already-confirmed navigation attempt', () => {
     const controller = new NavigationAuthorizationController(
-      () => 1 as ReturnType<typeof setTimeout>,
+      () => 1 as unknown as ReturnType<typeof setTimeout>,
       vi.fn(),
     );
 
@@ -425,7 +486,7 @@ describe('Phase 3D recovery and navigation helpers', () => {
     const controller = new NavigationAuthorizationController(
       (callback) => {
         resetAuthorization = callback;
-        return 1 as ReturnType<typeof setTimeout>;
+        return 1 as unknown as ReturnType<typeof setTimeout>;
       },
       vi.fn(),
     );
