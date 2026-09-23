@@ -105,6 +105,63 @@ describe('Phase 4 Mongo discovery repositories', () => {
     expect(stale).toMatchObject({ ok: false, reason: 'version_conflict', currentVersion: 2 });
   });
 
+  it('enforces the saved-search limit under concurrent Mongo creates and frees capacity on deletion', async () => {
+    const repository = new MongooseDiscoveryRepository();
+    const userId = 'limit-user';
+    for (let index = 0; index < 24; index += 1) {
+      const created = await repository.createSavedSearch({
+        userId,
+        name: `Existing ${index}`,
+        filters: { city: 'Dehradun', maxRent: 20_000 + index },
+        limit: 25,
+      });
+      expect(created.ok).toBe(true);
+    }
+
+    const [first, second] = await Promise.all([
+      repository.createSavedSearch({
+        userId,
+        name: 'Concurrent A',
+        filters: { city: 'Dehradun', locality: 'A' },
+        limit: 25,
+      }),
+      repository.createSavedSearch({
+        userId,
+        name: 'Concurrent B',
+        filters: { city: 'Dehradun', locality: 'B' },
+        limit: 25,
+      }),
+    ]);
+    const results = [first, second];
+    const successes = results.filter((result) => result.ok);
+    const failures = results.filter((result) => !result.ok);
+    const count = await getDiscoveryModels().SavedSearch.countDocuments({ userId });
+    const otherUser = await repository.createSavedSearch({
+      userId: 'other-limit-user',
+      name: 'Other user search',
+      filters: { city: 'Delhi' },
+      limit: 25,
+    });
+
+    expect(successes).toHaveLength(1);
+    expect(failures).toEqual([{ ok: false, reason: 'limit_reached' }]);
+    expect(count).toBe(25);
+    expect(otherUser.ok).toBe(true);
+
+    const savedSearches = await repository.listSavedSearches(userId);
+    await repository.deleteSavedSearch(userId, savedSearches[0]!.id);
+    const afterDelete = await repository.createSavedSearch({
+      userId,
+      name: 'After delete',
+      filters: { city: 'Mumbai' },
+      limit: 25,
+    });
+    const finalCount = await getDiscoveryModels().SavedSearch.countDocuments({ userId });
+
+    expect(afterDelete.ok).toBe(true);
+    expect(finalCount).toBe(25);
+  });
+
   it('defines required Mongo indexes for public discovery, favorites and saved searches', () => {
     const propertyIndexes = getListingModels().Property.schema.indexes().map(([fields]) => fields);
     const discoveryModels = getDiscoveryModels();
@@ -115,6 +172,7 @@ describe('Phase 4 Mongo discovery repositories', () => {
     expect(propertyIndexes.some((index) => index['location.approximatePoint'] === '2dsphere')).toBe(true);
     expect(favoriteIndexes).toEqual(expect.arrayContaining([{ userId: 1, listingId: 1 }]));
     expect(savedSearchIndexes).toEqual(expect.arrayContaining([{ userId: 1, updatedAt: -1, _id: -1 }]));
+    expect(savedSearchIndexes).toEqual(expect.arrayContaining([{ userId: 1, quotaSlot: 1 }]));
   });
 });
 

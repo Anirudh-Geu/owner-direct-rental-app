@@ -110,7 +110,7 @@ Map behavior: bounding boxes require `north`, `south`, `east`, and `west`; boxes
 
 Favorites are unique by seeker/listing. Adding/removing is idempotent. A favorite does not make a non-live listing accessible: if a favorited listing becomes non-live, `GET /me/favorites` returns `listing: null`, `hidden: true`, and `hiddenReason: "not_live"` for that row.
 
-Saved searches persist only normalized validated filters, have bounded names, are owned by the seeker, are limited to 25 per user, and use optimistic `expectedVersion` on updates. Saved-search alert delivery is deferred.
+Saved searches persist only normalized validated filters, have bounded names, are owned by the seeker, are limited to 25 per user, and use optimistic `expectedVersion` on updates. Mongo enforces the per-user limit with unique user-local quota slots so concurrent creates across API processes cannot persist a 26th row; the losing request returns `400 VALIDATION_FAILED` with `limit` details. Deleting a saved search frees capacity. Saved-search alert delivery is deferred.
 
 ## 5. Owner Listings, Units, and Media
 

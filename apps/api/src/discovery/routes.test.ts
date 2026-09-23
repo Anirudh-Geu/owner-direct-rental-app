@@ -47,6 +47,7 @@ const createDiscoveryTestApp = () => {
       new InMemoryDiscoveryRepository(),
     ),
     listings,
+    media,
   };
 };
 
@@ -185,6 +186,68 @@ describe('Phase 4 public discovery API', () => {
     expect(tampered.body.error.code).toBe('VALIDATION_FAILED');
   });
 
+  it('honors explicit search ordering and rejects cursor/order mismatches safely', async () => {
+    const context = createDiscoveryTestApp();
+    const owner = token('412', 'owner');
+    await activate(context.app, owner, 'owner');
+    const old = await createListing(context, owner, 'Wifi old flat', { description: 'wifi only' });
+    const relevant = await createListing(context, owner, 'Campus wifi flat', {
+      description: 'campus wifi study space',
+    });
+    const newest = await createListing(context, owner, 'Wifi newest flat', { description: 'wifi only' });
+    context.listings.setListingStatusForTest(old.id, 'live');
+    context.listings.setListingStatusForTest(relevant.id, 'live');
+    context.listings.setListingStatusForTest(newest.id, 'live');
+    context.listings.setListingSubmittedAtForTest(old.id, new Date('2026-10-01T00:00:00.000Z'));
+    context.listings.setListingSubmittedAtForTest(relevant.id, new Date('2026-10-02T00:00:00.000Z'));
+    context.listings.setListingSubmittedAtForTest(newest.id, new Date('2026-10-03T00:00:00.000Z'));
+
+    await expectPagedOrder('/api/v1/listings/search?q=wifi%20campus', [
+      relevant.id,
+      newest.id,
+      old.id,
+    ]);
+    await expectPagedOrder('/api/v1/listings/search?q=wifi%20campus&sort=relevance', [
+      relevant.id,
+      newest.id,
+      old.id,
+    ]);
+    const newestCursor = await expectPagedOrder('/api/v1/listings/search?q=wifi%20campus&sort=newest', [
+      newest.id,
+      relevant.id,
+      old.id,
+    ]);
+    await expectPagedOrder('/api/v1/listings/search?q=wifi%20campus&sort=oldest', [
+      old.id,
+      relevant.id,
+      newest.id,
+    ]);
+
+    const mismatch = await request(context.app).get(
+      `/api/v1/listings/search?q=wifi%20campus&sort=relevance&cursor=${encodeURIComponent(newestCursor)}`,
+    );
+    expect(mismatch.status).toBe(400);
+    expect(mismatch.body.error.code).toBe('VALIDATION_FAILED');
+
+    async function expectPagedOrder(url: string, expectedIds: string[]) {
+      const seen: string[] = [];
+      let nextUrl = `${url}${url.includes('?') ? '&' : '?'}limit=1`;
+      let firstCursor = '';
+      while (seen.length < expectedIds.length) {
+        const response = await request(context.app).get(nextUrl);
+        expect(response.status).toBe(200);
+        expect(response.body.data.results).toHaveLength(1);
+        seen.push(response.body.data.results[0].id);
+        const cursor = response.body.data.nextCursor as string | undefined;
+        if (seen.length === 1) firstCursor = cursor ?? '';
+        if (!cursor) break;
+        nextUrl = `${url}${url.includes('?') ? '&' : '?'}limit=1&cursor=${encodeURIComponent(cursor)}`;
+      }
+      expect(seen).toEqual(expectedIds);
+      return firstCursor;
+    }
+  });
+
   it('returns approximate map points for bounding-box and nearby discovery', async () => {
     const context = createDiscoveryTestApp();
     const owner = token('403', 'owner');
@@ -233,6 +296,76 @@ describe('Phase 4 public discovery API', () => {
       hidden: true,
       hiddenReason: 'not_live',
     });
+  });
+
+  it('allowlists public DTO fields across discovery, detail, map, media and favorites', async () => {
+    const context = createDiscoveryTestApp();
+    const owner = token('408', 'owner');
+    const seeker = token('409', 'seeker');
+    await activate(context.app, owner, 'owner');
+    await activate(context.app, seeker, 'seeker');
+    const live = await createListing(context, owner, 'Private field flat');
+    context.listings.setListingStatusForTest(live.id, 'live');
+    const stored = await context.listings.findListingById(live.id);
+    if (!stored) throw new Error('listing missing');
+    const mutable = stored as unknown as {
+      draft: {
+        location: { address: Record<string, unknown>; internalGeo?: unknown };
+        cost: Record<string, unknown>;
+        details: Record<string, unknown>;
+        policies: Record<string, unknown>;
+      };
+      moderationNotes?: unknown;
+      duplicateSignals?: unknown;
+      privateEvidence?: unknown;
+    };
+    mutable.draft.location.address.unitNumber = 'A-404';
+    mutable.draft.location.internalGeo = { latitude: 30.340123, longitude: 77.950456 };
+    mutable.draft.cost.internalBrokerFeeRupees = 999999;
+    mutable.draft.details.privateDoorCode = '1234';
+    mutable.draft.policies.internalScreeningNote = 'staff-only';
+    mutable.moderationNotes = ['hidden note'];
+    mutable.duplicateSignals = { exactFingerprintMatches: 1 };
+    mutable.privateEvidence = { providerAssetId: 'asset-private' };
+    const media = await context.media.createCompletedAsset(
+      {
+        listingId: live.id,
+        ownerId: stored.ownerId,
+        provider: 'memory',
+        providerAssetId: 'provider-secret',
+        publicId: 'public-secret',
+        resourceType: 'image',
+        format: 'jpg',
+        mimeType: 'image/jpeg',
+        bytes: 123,
+        width: 640,
+        height: 480,
+        guidedLabel: 'cover',
+      },
+      4,
+    );
+    expect(media.ok).toBe(true);
+
+    const discover = await request(context.app).get('/api/v1/listings/discover');
+    const search = await request(context.app).get('/api/v1/listings/search?q=Private');
+    const detail = await request(context.app).get(`/api/v1/listings/${live.id}/public`);
+    const map = await request(context.app).get('/api/v1/listings/map?north=31&south=30&east=78&west=77');
+    const mediaResponse = await request(context.app).get(`/api/v1/listings/${live.id}/public/media`);
+    await request(context.app).post(`/api/v1/me/favorites/${live.id}`).set('Authorization', seeker);
+    const favorites = await request(context.app).get('/api/v1/me/favorites').set('Authorization', seeker);
+    const badSavedSearch = await request(context.app)
+      .post('/api/v1/me/saved-searches')
+      .set('Authorization', seeker)
+      .send({ name: 'Bad private search', filters: { city: 'Dehradun', addressLine1: 'Private line' } });
+
+    for (const response of [discover, search, detail, map, mediaResponse, favorites]) {
+      expect(response.status).toBe(200);
+      expect(JSON.stringify(response.body.data)).not.toMatch(
+        /addressLine1|postalCode|unitNumber|ownerId|moderationNotes|duplicateSignals|privateEvidence|internalBrokerFee|privateDoorCode|internalScreeningNote|providerAssetId|"publicId"|provider-secret|asset-private/,
+      );
+    }
+    expect(badSavedSearch.status).toBe(400);
+    expect(badSavedSearch.body.error.code).toBe('VALIDATION_FAILED');
   });
 
   it('enforces saved-search ownership, limits, validation, version conflicts and deletion', async () => {

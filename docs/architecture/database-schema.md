@@ -570,6 +570,7 @@ Phase 4 seeker saved search records. Alert delivery is deferred.
 {
   _id: ObjectId,
   userId: ObjectId | string,
+  quotaSlot: number, // 0-24, enforces the per-user saved-search cap
   name: string,
   filters: {
     city?: string,
@@ -597,7 +598,9 @@ Phase 4 seeker saved search records. Alert delivery is deferred.
 }
 ```
 
-Indexes: `{ userId: 1, updatedAt: -1, _id: -1 }`
+Indexes: `{ userId: 1, updatedAt: -1, _id: -1 }`, unique `{ userId: 1, quotaSlot: 1 }`
+
+The 25-search per-user limit is enforced by assigning each saved search one of 25 user-local quota slots inside the creation transaction. The unique user/slot index works across API processes; concurrent creates that race for the final slot produce one successful insert and one controlled `limit_reached` response. Deleting a saved search frees its slot. There is no separate counter or reservation document that can become orphaned after transaction failure.
 
 Saved searches are limited to 25 per seeker in service logic. Updates use optimistic `version` matching; deletes are idempotent and ownership-scoped.
 

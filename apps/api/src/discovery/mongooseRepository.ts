@@ -18,6 +18,7 @@ interface FavoriteDocument {
 interface SavedSearchDocument {
   _id: Types.ObjectId;
   userId: string;
+  quotaSlot: number;
   name: string;
   filters: PublicListingFilters;
   version: number;
@@ -39,6 +40,7 @@ favoriteSchema.index({ listingId: 1, createdAt: -1 });
 const savedSearchSchema = new Schema<SavedSearchDocument>(
   {
     userId: { type: String, required: true, index: true },
+    quotaSlot: { type: Number, required: true, min: 0, max: 24 },
     name: { type: String, required: true, maxlength: 80 },
     filters: { type: Schema.Types.Mixed, required: true },
     version: { type: Number, required: true, min: 1 },
@@ -46,6 +48,7 @@ const savedSearchSchema = new Schema<SavedSearchDocument>(
   { timestamps: true, collection: 'savedSearches' },
 );
 savedSearchSchema.index({ userId: 1, updatedAt: -1, _id: -1 });
+savedSearchSchema.index({ userId: 1, quotaSlot: 1 }, { unique: true });
 
 export const getDiscoveryModels = () => ({
   Favorite:
@@ -105,18 +108,36 @@ export class MongooseDiscoveryRepository implements DiscoveryRepository {
     filters: PublicListingFilters;
     limit: number;
   }) {
-    return this.withRetryableTransaction(async (session) => {
-      const count = await this.models.SavedSearch.countDocuments({ userId: input.userId }).session(
-        session,
-      );
-      if (count >= input.limit) return { ok: false as const, reason: 'limit_reached' as const };
-      const [record] = await this.models.SavedSearch.create(
-        [{ userId: input.userId, name: input.name, filters: input.filters, version: 1 }],
-        { session },
-      );
-      if (!record) throw new Error('Saved search creation failed');
-      return { ok: true as const, savedSearch: toStoredSavedSearch(record.toObject()) };
-    });
+    const effectiveLimit = Math.min(input.limit, savedSearchQuotaSlotLimit);
+    for (let attempt = 0; attempt < effectiveLimit + 1; attempt += 1) {
+      try {
+        return await this.withRetryableTransaction(async (session) => {
+          const usedSlots = await this.models.SavedSearch.find({ userId: input.userId })
+            .select({ quotaSlot: 1 })
+            .session(session)
+            .lean<Array<Pick<SavedSearchDocument, 'quotaSlot'>>>();
+          const slot = firstAvailableSlot(usedSlots.map((record) => record.quotaSlot), effectiveLimit);
+          if (slot === null) return { ok: false as const, reason: 'limit_reached' as const };
+          const [record] = await this.models.SavedSearch.create(
+            [{
+              userId: input.userId,
+              quotaSlot: slot,
+              name: input.name,
+              filters: input.filters,
+              version: 1,
+            }],
+            { session },
+          );
+          if (!record) throw new Error('Saved search creation failed');
+          return { ok: true as const, savedSearch: toStoredSavedSearch(record.toObject()) };
+        });
+      } catch (error) {
+        if (isDuplicateKeyError(error) && attempt < effectiveLimit) continue;
+        if (isDuplicateKeyError(error)) return { ok: false as const, reason: 'limit_reached' as const };
+        throw error;
+      }
+    }
+    return { ok: false as const, reason: 'limit_reached' as const };
   }
 
   async listSavedSearches(userId: string) {
@@ -230,8 +251,17 @@ const decodeCursor = (cursor: string): { createdAt: Date; id: string } => {
 const isDuplicateKeyError = (error: unknown) =>
   typeof error === 'object' && error !== null && 'code' in error && error.code === 11000;
 
+const savedSearchQuotaSlotLimit = 25;
+
+const firstAvailableSlot = (usedSlots: number[], limit: number) => {
+  const used = new Set(usedSlots);
+  for (let slot = 0; slot < limit; slot += 1) {
+    if (!used.has(slot)) return slot;
+  }
+  return null;
+};
+
 const isRetryableMongoError = (error: unknown) =>
-  isDuplicateKeyError(error) ||
   hasMongoErrorLabel(error, 'TransientTransactionError') ||
   hasMongoErrorLabel(error, 'UnknownTransactionCommitResult');
 

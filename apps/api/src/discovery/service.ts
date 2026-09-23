@@ -1,6 +1,9 @@
 import type {
+  PublicCostDto,
+  PublicListingDetailsDto,
   PublicListingDto,
   PublicListingFilters,
+  PublicListingPoliciesDto,
   PublicListingQuery,
   PublicMapPointDto,
   PublicMapQuery,
@@ -8,6 +11,18 @@ import type {
   SavedSearchCreateRequest,
   SavedSearchPatchRequest,
   MediaProvider,
+} from '@rental/contracts';
+import {
+  FavoriteListingDtoSchema,
+  PublicListingDetailResponseSchema,
+  PublicListingDtoSchema,
+  PublicListingListResponseSchema,
+  PublicListingMediaResponseSchema,
+  PublicMapPointDtoSchema,
+  PublicMapResponseSchema,
+  PublicMediaDtoSchema,
+  SavedSearchDtoSchema,
+  SavedSearchListResponseSchema,
 } from '@rental/contracts';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
@@ -36,29 +51,32 @@ export class DiscoveryService {
   }
 
   async search(input: PublicListingQuery) {
-    return this.listPublic(input.q && input.sort === 'newest' ? { ...input, sort: 'relevance' } : input);
+    return this.listPublic(input);
   }
 
   async getPublicListing(listingId: string) {
     const listing = await this.listings.findLivePublicListingById(listingId);
     if (!listing) throw new AppError(404, 'NOT_FOUND', 'Listing was not found');
     const media = await this.publicMediaFor(listing);
-    return { listing: toPublicListingDto(listing, media, true) };
+    return PublicListingDetailResponseSchema.parse({ listing: toPublicListingDto(listing, media, true) });
   }
 
   async getPublicMedia(listingId: string) {
     const listing = await this.listings.findLivePublicListingById(listingId);
     if (!listing) throw new AppError(404, 'NOT_FOUND', 'Listing was not found');
     const results = await this.publicMediaFor(listing);
-    return { results, ...(coverPhoto(results) ? { coverPhoto: coverPhoto(results) } : {}) };
+    return PublicListingMediaResponseSchema.parse({
+      results,
+      ...(coverPhoto(results) ? { coverPhoto: coverPhoto(results) } : {}),
+    });
   }
 
   async map(input: PublicMapQuery) {
     const listings = await this.withSafeCursor(() => this.listings.listPublicMapListings(input));
-    return {
+    return PublicMapResponseSchema.parse({
       results: listings.map(toPublicMapPointDto),
       appliedFilters: normalizeFilters(input),
-    };
+    });
   }
 
   async addFavorite(user: AuthenticatedUser, listingId: string) {
@@ -81,7 +99,10 @@ export class DiscoveryService {
     try {
       const page = await this.discovery.listFavorites({ userId: user.id, ...input });
       const results = await Promise.all(page.results.map((favorite) => this.favoriteDto(favorite)));
-      return { results, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
+    return {
+      results: results.map((favorite) => FavoriteListingDtoSchema.parse(favorite)),
+      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    };
     } catch (error) {
       if (error instanceof InvalidDiscoveryCursorError) {
         throw new AppError(400, 'VALIDATION_FAILED', 'Cursor is invalid');
@@ -103,13 +124,16 @@ export class DiscoveryService {
         limit: savedSearchLimit,
       });
     }
-    return { savedSearch: toSavedSearchDto(result.savedSearch) };
+    return { savedSearch: SavedSearchDtoSchema.parse(toSavedSearchDto(result.savedSearch)) };
   }
 
   async listSavedSearches(user: AuthenticatedUser) {
     this.requireSeeker(user);
     const results = await this.discovery.listSavedSearches(user.id);
-    return { results: results.map(toSavedSearchDto), limit: savedSearchLimit };
+    return SavedSearchListResponseSchema.parse({
+      results: results.map(toSavedSearchDto),
+      limit: savedSearchLimit,
+    });
   }
 
   async updateSavedSearch(user: AuthenticatedUser, id: string, input: SavedSearchPatchRequest) {
@@ -130,7 +154,7 @@ export class DiscoveryService {
       }
       throw new AppError(404, 'NOT_FOUND', 'Saved search was not found');
     }
-    return { savedSearch: toSavedSearchDto(result.savedSearch) };
+    return { savedSearch: SavedSearchDtoSchema.parse(toSavedSearchDto(result.savedSearch)) };
   }
 
   async deleteSavedSearch(user: AuthenticatedUser, id: string) {
@@ -146,11 +170,11 @@ export class DiscoveryService {
         toPublicListingDto(listing, await this.publicMediaFor(listing), false),
       ),
     );
-    return {
+    return PublicListingListResponseSchema.parse({
       results,
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       appliedFilters: normalizeFilters(input),
-    };
+    });
   }
 
   private async favoriteDto(favorite: StoredFavorite) {
@@ -194,7 +218,7 @@ export const toPublicListingDto = (
   const draft = listing.draft;
   const address = draft.location?.address;
   const cover = coverPhoto(media);
-  return {
+  const dto: PublicListingDto = {
     id: listing.id,
     category: listing.category,
     status: 'live',
@@ -216,10 +240,10 @@ export const toPublicListingDto = (
           }
         : {}),
     },
-    cost: { ...draft.cost, currency: 'INR' },
+    cost: toPublicCostDto(draft.cost),
     amenities: draft.amenities ?? [],
-    details: { ...draft.details },
-    policies: { ...draft.policies },
+    details: toPublicDetailsDto(draft.details),
+    policies: toPublicPoliciesDto(draft.policies),
     publisherType: listing.publisherRole === 'pg_manager' ? 'pg_manager' : 'owner',
     zeroBrokerage: draft.zeroBrokerageClaimed === true,
     zeroBrokerageLabel: draft.zeroBrokerageClaimed === true ? 'Zero brokerage' : 'Brokerage not claimed',
@@ -229,45 +253,110 @@ export const toPublicListingDto = (
     version: listing.version,
     updatedAt: listing.updatedAt.toISOString(),
   };
+  return PublicListingDtoSchema.parse(dto);
 };
 
-const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => ({
-  listingId: listing.id,
-  category: listing.category,
-  ...(listing.draft.title ? { title: listing.draft.title } : {}),
-  location: {
-    ...(listing.draft.location?.address?.city ? { city: listing.draft.location.address.city } : {}),
-    ...(listing.draft.location?.address?.locality
-      ? { locality: listing.draft.location.address.locality }
-      : {}),
-    ...(listing.draft.location?.address?.state ? { state: listing.draft.location.address.state } : {}),
-    ...(listing.draft.location?.publicLocationLabel
-      ? { publicLocationLabel: listing.draft.location.publicLocationLabel }
-      : {}),
-    approximateGeo: {
-      latitude: listing.draft.location!.approximateGeo!.latitude,
-      longitude: listing.draft.location!.approximateGeo!.longitude,
-    },
-  },
-  ...(listing.draft.cost?.baseRentRupees !== undefined
-    ? { rentRupees: listing.draft.cost.baseRentRupees }
+const toPublicCostDto = (cost: StoredListing['draft']['cost']): PublicCostDto => ({
+  ...(cost?.baseRentRupees !== undefined ? { baseRentRupees: cost.baseRentRupees } : {}),
+  ...(cost?.depositRupees !== undefined ? { depositRupees: cost.depositRupees } : {}),
+  ...(cost?.maintenanceRupees !== undefined ? { maintenanceRupees: cost.maintenanceRupees } : {}),
+  ...(cost?.mealChargeRupees !== undefined ? { mealChargeRupees: cost.mealChargeRupees } : {}),
+  ...(cost?.electricityMethod !== undefined ? { electricityMethod: cost.electricityMethod } : {}),
+  ...(cost?.electricityFixedRupees !== undefined
+    ? { electricityFixedRupees: cost.electricityFixedRupees }
     : {}),
-  publisherType: listing.publisherRole === 'pg_manager' ? 'pg_manager' : 'owner',
-  zeroBrokerage: listing.draft.zeroBrokerageClaimed === true,
-  updatedAt: listing.updatedAt.toISOString(),
+  ...(cost?.waterRupees !== undefined ? { waterRupees: cost.waterRupees } : {}),
+  ...(cost?.wifiRupees !== undefined ? { wifiRupees: cost.wifiRupees } : {}),
+  ...(cost?.otherRecurringCharges !== undefined
+    ? { otherRecurringCharges: cost.otherRecurringCharges }
+    : {}),
+  currency: 'INR',
 });
+
+const toPublicDetailsDto = (details: StoredListing['draft']['details']): PublicListingDetailsDto => ({
+  ...(details?.furnishing !== undefined ? { furnishing: details.furnishing } : {}),
+  ...(details?.availabilityDate !== undefined ? { availabilityDate: details.availabilityDate } : {}),
+  ...(details?.minimumStayMonths !== undefined ? { minimumStayMonths: details.minimumStayMonths } : {}),
+  ...(details?.noticePeriodDays !== undefined ? { noticePeriodDays: details.noticePeriodDays } : {}),
+  ...(details?.lockInMonths !== undefined ? { lockInMonths: details.lockInMonths } : {}),
+  ...(details?.roomType !== undefined ? { roomType: details.roomType } : {}),
+  ...(details?.sharingCount !== undefined ? { sharingCount: details.sharingCount } : {}),
+  ...(details?.totalBeds !== undefined ? { totalBeds: details.totalBeds } : {}),
+  ...(details?.availableBeds !== undefined ? { availableBeds: details.availableBeds } : {}),
+  ...(details?.roomAvailable !== undefined ? { roomAvailable: details.roomAvailable } : {}),
+  ...(details?.bedAvailable !== undefined ? { bedAvailable: details.bedAvailable } : {}),
+  ...(details?.unitAvailable !== undefined ? { unitAvailable: details.unitAvailable } : {}),
+  ...(details?.bhk !== undefined ? { bhk: details.bhk } : {}),
+  ...(details?.roomCount !== undefined ? { roomCount: details.roomCount } : {}),
+  ...(details?.bathroomCount !== undefined ? { bathroomCount: details.bathroomCount } : {}),
+  ...(details?.sizeSqFt !== undefined ? { sizeSqFt: details.sizeSqFt } : {}),
+  ...(details?.floor !== undefined ? { floor: details.floor } : {}),
+  ...(details?.totalFloors !== undefined ? { totalFloors: details.totalFloors } : {}),
+  ...(details?.floorsInHouse !== undefined ? { floorsInHouse: details.floorsInHouse } : {}),
+});
+
+const toPublicPoliciesDto = (policies: StoredListing['draft']['policies']): PublicListingPoliciesDto => ({
+  ...(policies?.genderPolicy !== undefined ? { genderPolicy: policies.genderPolicy } : {}),
+  ...(policies?.tenantPreference !== undefined ? { tenantPreference: policies.tenantPreference } : {}),
+  ...(policies?.familyBachelorPreference !== undefined
+    ? { familyBachelorPreference: policies.familyBachelorPreference }
+    : {}),
+  ...(policies?.meals !== undefined ? { meals: policies.meals } : {}),
+  ...(policies?.cooking !== undefined ? { cooking: policies.cooking } : {}),
+  ...(policies?.smoking !== undefined ? { smoking: policies.smoking } : {}),
+  ...(policies?.pets !== undefined ? { pets: policies.pets } : {}),
+  ...(policies?.curfew !== undefined ? { curfew: policies.curfew } : {}),
+  ...(policies?.visitorPolicy !== undefined ? { visitorPolicy: policies.visitorPolicy } : {}),
+  ...(policies?.bathroomAccess !== undefined ? { bathroomAccess: policies.bathroomAccess } : {}),
+  ...(policies?.kitchenSetup !== undefined ? { kitchenSetup: policies.kitchenSetup } : {}),
+  ...(policies?.utilityChargingMethod !== undefined
+    ? { utilityChargingMethod: policies.utilityChargingMethod }
+    : {}),
+  ...(policies?.parking !== undefined ? { parking: policies.parking } : {}),
+  ...(policies?.houseRules !== undefined ? { houseRules: policies.houseRules } : {}),
+});
+
+const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
+  const dto: PublicMapPointDto = {
+    listingId: listing.id,
+    category: listing.category,
+    ...(listing.draft.title ? { title: listing.draft.title } : {}),
+    location: {
+      ...(listing.draft.location?.address?.city ? { city: listing.draft.location.address.city } : {}),
+      ...(listing.draft.location?.address?.locality
+        ? { locality: listing.draft.location.address.locality }
+        : {}),
+      ...(listing.draft.location?.address?.state ? { state: listing.draft.location.address.state } : {}),
+      ...(listing.draft.location?.publicLocationLabel
+        ? { publicLocationLabel: listing.draft.location.publicLocationLabel }
+        : {}),
+      approximateGeo: {
+        latitude: listing.draft.location!.approximateGeo!.latitude,
+        longitude: listing.draft.location!.approximateGeo!.longitude,
+      },
+    },
+    ...(listing.draft.cost?.baseRentRupees !== undefined
+      ? { rentRupees: listing.draft.cost.baseRentRupees }
+      : {}),
+    publisherType: listing.publisherRole === 'pg_manager' ? 'pg_manager' : 'owner',
+    zeroBrokerage: listing.draft.zeroBrokerageClaimed === true,
+    updatedAt: listing.updatedAt.toISOString(),
+  };
+  return PublicMapPointDtoSchema.parse(dto);
+};
 
 const toPublicMediaDto = (
   asset: StoredMediaAsset,
   mediaProvider: MediaProvider,
-): PublicMediaDto => ({
-  id: asset.id,
-  ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
-  sortOrder: asset.sortOrder,
-  urls: mediaProvider.buildDeliveryUrls(asset.publicId),
-  width: asset.width,
-  height: asset.height,
-});
+): PublicMediaDto =>
+  PublicMediaDtoSchema.parse({
+    id: asset.id,
+    ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+    sortOrder: asset.sortOrder,
+    urls: mediaProvider.buildDeliveryUrls(asset.publicId),
+    width: asset.width,
+    height: asset.height,
+  });
 
 const toFavoriteDto = (favorite: StoredFavorite, listing: PublicListingDto | null) => ({
   id: favorite.id,
