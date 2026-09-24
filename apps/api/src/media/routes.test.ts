@@ -1,7 +1,8 @@
 import { parseEnvironment } from '@rental/config';
 import { AdminMediaDtoSchema, OwnerMediaDtoSchema, PublicMediaDtoSchema } from '@rental/contracts';
 import { Types } from 'mongoose';
-import { readFileSync } from 'node:fs';
+import { rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,7 @@ import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
 import { InMemoryListingRepository } from '../listings/memoryRepository.js';
 import { FakeMediaProvider } from './fakeProvider.js';
+import { LocalDevelopmentMediaProvider } from './localDevelopmentProvider.js';
 import { InMemoryMediaRepository } from './memoryRepository.js';
 import { getMediaModels, toStoredMediaAsset } from './mongooseRepository.js';
 
@@ -33,6 +35,28 @@ const env = parseEnvironment({
   MEDIA_MAX_PHOTOS_PER_LISTING: '2',
 });
 
+const localMediaEnv = (storageDir: string) =>
+  parseEnvironment({
+    APP_ENV: 'test',
+    APP_NAME: 'Test',
+    MONGODB_URI: 'mongodb://unused',
+    CORS_ORIGINS: 'http://localhost',
+    AUTH_PROVIDER: 'development',
+    DEV_AUTH_ENABLED: 'true',
+    LOG_LEVEL: 'fatal',
+    RATE_LIMIT_WINDOW_MS: '60000',
+    RATE_LIMIT_MAX: '500',
+    OTP_PHONE_MAX_PER_WINDOW: '10',
+    OTP_DEVICE_MAX_PER_WINDOW: '10',
+    OTP_IP_MAX_PER_WINDOW: '10',
+    OTP_RESEND_COOLDOWN_MS: '1',
+    CLOUDINARY_UPLOAD_FOLDER: 'test-media',
+    CLOUDINARY_SIGNATURE_TTL_SECONDS: '300',
+    MEDIA_LOCAL_STORAGE_DIR: storageDir,
+    MEDIA_MAX_BYTES: '1000',
+    MEDIA_MAX_PHOTOS_PER_LISTING: '2',
+  });
+
 const createMediaTestApp = () => {
   const listingRepository = new InMemoryListingRepository();
   const mediaRepository = new InMemoryMediaRepository();
@@ -52,6 +76,25 @@ const createMediaTestApp = () => {
     listingRepository,
     mediaRepository,
     provider,
+  };
+};
+
+const createLocalMediaTestApp = () => {
+  const storageDir = resolve(tmpdir(), `rental-local-media-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const localEnv = localMediaEnv(storageDir);
+  const listingRepository = new InMemoryListingRepository();
+  const mediaRepository = new InMemoryMediaRepository();
+  const provider = new LocalDevelopmentMediaProvider(localEnv);
+  return {
+    app: createApp(
+      localEnv,
+      new DevelopmentAuthenticationProvider('test', true),
+      new InMemoryAuthRepository(),
+      listingRepository,
+      mediaRepository,
+      provider,
+    ),
+    cleanup: () => rmSync(storageDir, { recursive: true, force: true }),
   };
 };
 
@@ -174,6 +217,113 @@ describe('Phase 3B private listing media API', () => {
 
       expect(signed.publicId).toContain(`/listing-photos/${draft.id}/`);
       expect(JSON.stringify(signed)).not.toContain('secret');
+    }
+  });
+
+  it('uses a LAN-reachable local upload target and serves finalized media in development', async () => {
+    const context = createLocalMediaTestApp();
+    try {
+      const auth = token('315', 'owner');
+      await activateUser(context.app, auth, 'owner');
+      const draft = await createDraft(context.app, auth);
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR42mP8z8BQDwAFgwJ/lm2avgAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const signed = await request(context.app)
+        .post(`/api/v1/listings/${draft.id}/media/sign`)
+        .set('Authorization', auth)
+        .set('Host', '192.168.1.25:3000')
+        .send({
+          fileName: 'room.png',
+          mimeType: 'image/png',
+          sizeBytes: png.length,
+          guidedLabel: 'room',
+        });
+
+      expect(signed.status).toBe(200);
+      expect(signed.body.data.upload.uploadUrl).toBe(
+        'http://192.168.1.25:3000/api/v1/media/local-upload',
+      );
+      expect(signed.body.data.upload.uploadUrl).not.toMatch(/localhost|127\.0\.0\.1|cloudinary\.test/);
+
+      const upload = signed.body.data.upload as {
+        publicId: string;
+        params: {
+          apiKey: string;
+          timestamp: number;
+          signature: string;
+          publicId: string;
+          overwrite: false;
+          uniqueFilename: false;
+          useFilename: false;
+        };
+      };
+      const providerUpload = await request(context.app)
+        .post('/api/v1/media/local-upload')
+        .set('Host', '192.168.1.25:3000')
+        .field('api_key', upload.params.apiKey)
+        .field('timestamp', String(upload.params.timestamp))
+        .field('signature', upload.params.signature)
+        .field('public_id', upload.params.publicId)
+        .field('overwrite', String(upload.params.overwrite))
+        .field('unique_filename', String(upload.params.uniqueFilename))
+        .field('use_filename', String(upload.params.useFilename))
+        .attach('file', png, { filename: 'room.png', contentType: 'image/png' });
+
+      expect(providerUpload.status).toBe(201);
+      const completed = await request(context.app)
+        .post(`/api/v1/listings/${draft.id}/media/complete`)
+        .set('Authorization', auth)
+        .send({
+          publicId: providerUpload.body.public_id,
+          version: providerUpload.body.version,
+          signature: providerUpload.body.signature,
+          signedUploadTimestamp: upload.params.timestamp,
+          signedUploadSignature: upload.params.signature,
+          resourceType: 'image',
+          format: 'png',
+          mimeType: 'image/png',
+          bytes: png.length,
+          width: 1,
+          height: 1,
+          guidedLabel: 'room',
+        });
+      const list = await request(context.app)
+        .get(`/api/v1/listings/${draft.id}/media`)
+        .set('Authorization', auth);
+      const assetUrl = new URL(completed.body.data.media.urls.thumbnail);
+      const served = await request(context.app).get(assetUrl.pathname);
+
+      expect(completed.status).toBe(201);
+      expect(list.body.data.results[0].urls.thumbnail).toContain('/api/v1/media/local-assets/');
+      expect(served.status).toBe(200);
+      expect(served.header['content-type']).toContain('image/png');
+    } finally {
+      context.cleanup();
+    }
+  });
+
+  it('rejects unsigned local development uploads', async () => {
+    const context = createLocalMediaTestApp();
+    try {
+      const rejected = await request(context.app)
+        .post('/api/v1/media/local-upload')
+        .field('timestamp', String(Math.floor(Date.now() / 1000)))
+        .field('signature', 'bad-signature')
+        .field('public_id', 'test-media/listing-photos/listing/photo')
+        .field('overwrite', 'false')
+        .field('unique_filename', 'false')
+        .field('use_filename', 'false')
+        .attach('file', Buffer.from('not-image'), {
+          filename: 'room.jpg',
+          contentType: 'image/jpeg',
+        });
+
+      expect(rejected.status).toBe(400);
+      expect(rejected.body.error.code).toBe('UPLOAD_REJECTED');
+    } finally {
+      context.cleanup();
     }
   });
 

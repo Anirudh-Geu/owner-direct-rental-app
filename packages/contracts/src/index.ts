@@ -33,6 +33,7 @@ export const ErrorCodeSchema = z.enum([
   'VERSION_CONFLICT',
   'STATE_CONFLICT',
   'UPLOAD_REJECTED',
+  'MEDIA_CONFIGURATION_ERROR',
   'BLOCKED',
   'SUSPENDED',
   'INTERNAL_ERROR',
@@ -1630,6 +1631,7 @@ export interface MediaProvider {
     publicId: string;
     mimeType: string;
     sizeBytes: number;
+    uploadBaseUrl?: string;
   }): Promise<SignedListingPhotoUploadResponse>;
   verifySignedUploadParams(input: {
     publicId: string;

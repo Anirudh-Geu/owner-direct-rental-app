@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ApiErrorSchema,
   CompleteListingPhotoUploadRequestSchema,
+  ErrorCodeSchema,
   HealthDataSchema,
   ListingDraftCreateRequestSchema,
   ListingDraftUpdateRequestSchema,
@@ -28,6 +29,10 @@ describe('shared contracts', () => {
 });
 
 describe('Phase 3B media contracts', () => {
+  it('includes a machine-readable media configuration error code', () => {
+    expect(ErrorCodeSchema.parse('MEDIA_CONFIGURATION_ERROR')).toBe('MEDIA_CONFIGURATION_ERROR');
+  });
+
   it('accepts only approved photo upload requests', () => {
     expect(
       SignedListingPhotoUploadRequestSchema.safeParse({

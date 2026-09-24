@@ -264,6 +264,165 @@ describe('Phase 3D mobile listing API client', () => {
     );
   });
 
+  it('uploads to a physical-device-safe local target with file metadata for finalization', async () => {
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    const signedUpload: SignedListingPhotoUploadResponse = {
+      uploadUrl: 'http://192.168.1.25:3000/api/v1/media/local-upload',
+      provider: 'memory',
+      publicId: 'folder/listing-1/photo',
+      resourceType: 'image',
+      expiresAt: '2026-09-21T00:05:00.000Z',
+      maxBytes: 20_000_000,
+      allowedMimeTypes: ['image/jpeg'],
+      params: {
+        apiKey: 'local-development',
+        timestamp: 1770000000,
+        signature: 's'.repeat(40),
+        publicId: 'folder/listing-1/photo',
+        overwrite: false,
+        uniqueFilename: false,
+        useFilename: false,
+      },
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }),
+      })
+      .mockImplementationOnce((_url: string, init: RequestInit) => {
+        const form = init.body as FormData;
+        expect(form.get('width')).toBe('1200');
+        expect(form.get('height')).toBe('800');
+        expect(form.get('public_id')).toBe(signedUpload.publicId);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              public_id: signedUpload.publicId,
+              version: 123,
+              signature: 'c'.repeat(40),
+              resource_type: 'image',
+              format: 'jpg',
+              bytes: 1200,
+              width: 1200,
+              height: 800,
+              original_filename: 'room.jpg',
+            }),
+        });
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ ok: true, data: { media: { id: 'media-1' } } }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            data: { results: [{ id: 'media-1', guidedLabel: 'room' }], orderVersion: 4 },
+          }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const { uploadListingPhoto } = await import('./listingApi');
+
+    const media = await uploadListingPhoto('token', 'listing-1', {
+      uri: 'file:///room.jpg',
+      fileName: 'room.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1200,
+      width: 1200,
+      height: 800,
+    }, 'room');
+
+    expect(media.orderVersion).toBe(4);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      signedUpload.uploadUrl,
+      expect.objectContaining({ method: 'POST' }),
+    );
+  });
+
+  it('rejects localhost or placeholder upload targets before provider upload', async () => {
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    const signedUpload: SignedListingPhotoUploadResponse = {
+      uploadUrl: 'http://localhost:3000/api/v1/media/local-upload',
+      provider: 'memory',
+      publicId: 'folder/listing-1/photo',
+      resourceType: 'image',
+      expiresAt: '2026-09-21T00:05:00.000Z',
+      maxBytes: 20_000_000,
+      allowedMimeTypes: ['image/jpeg'],
+      params: {
+        apiKey: 'local-development',
+        timestamp: 1770000000,
+        signature: 's'.repeat(40),
+        publicId: 'folder/listing-1/photo',
+        overwrite: false,
+        uniqueFilename: false,
+        useFilename: false,
+      },
+    };
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { uploadListingPhoto } = await import('./listingApi');
+
+    await expect(
+      uploadListingPhoto('token', 'listing-1', {
+        uri: 'file:///room.jpg',
+        fileName: 'room.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 1200,
+      }, 'room'),
+    ).rejects.toThrow('not reachable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces provider network failures with a useful upload error', async () => {
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    const signedUpload: SignedListingPhotoUploadResponse = {
+      uploadUrl: 'http://192.168.1.25:3000/api/v1/media/local-upload',
+      provider: 'memory',
+      publicId: 'folder/listing-1/photo',
+      resourceType: 'image',
+      expiresAt: '2026-09-21T00:05:00.000Z',
+      maxBytes: 20_000_000,
+      allowedMimeTypes: ['image/jpeg'],
+      params: {
+        apiKey: 'local-development',
+        timestamp: 1770000000,
+        signature: 's'.repeat(40),
+        publicId: 'folder/listing-1/photo',
+        overwrite: false,
+        uniqueFilename: false,
+        useFilename: false,
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }),
+        })
+        .mockRejectedValueOnce(new TypeError('Network request failed')),
+    );
+    const { uploadListingPhoto } = await import('./listingApi');
+
+    await expect(
+      uploadListingPhoto('token', 'listing-1', {
+        uri: 'file:///room.jpg',
+        fileName: 'room.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 1200,
+      }, 'room'),
+    ).rejects.toThrow('could not reach');
+  });
+
   it('surfaces media reorder version conflicts without hiding the error code', async () => {
     vi.stubGlobal(
       'fetch',

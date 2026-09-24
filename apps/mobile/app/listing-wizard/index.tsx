@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -351,6 +352,7 @@ export default function ListingWizardScreen() {
 
   const choosePhoto = async (guidedLabel: GuidedPhotoLabel) => {
     if (!token || !listingId) return;
+    if (uploadingLabel) return;
     try {
       setError('');
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -935,6 +937,7 @@ function PhotosStep({
             title={uploadingLabel === label ? 'Uploading...' : `Add ${guidedPhotoLabelText[label]}`}
             onPress={() => onPick(label)}
             busy={uploadingLabel === label}
+            disabled={uploadingLabel !== null}
             secondary
           />
         ))}
@@ -947,16 +950,20 @@ function PhotosStep({
       {media.map((item, index) => (
         <View key={item.id} style={styles.mediaRow}>
           <View style={styles.mediaThumb}>
-            <Text style={styles.mediaNumber}>{index + 1}</Text>
+            <Image
+              accessibilityLabel={`${guidedPhotoLabelText[item.guidedLabel ?? 'other']} photo`}
+              source={{ uri: item.urls.thumbnail }}
+              style={styles.mediaImage}
+            />
           </View>
           <View style={styles.mediaBody}>
             <Text style={styles.label}>{guidedPhotoLabelText[item.guidedLabel ?? 'other']}</Text>
             <Text style={styles.helper}>{item.width} x {item.height} • {Math.round(item.bytes / 1024)} KB</Text>
           </View>
           <View style={styles.mediaActions}>
-            <SmallButton label="Up" disabled={index === 0 || busyId === item.id} onPress={() => onMove(item.id, -1)} />
-            <SmallButton label="Down" disabled={index === media.length - 1 || busyId === item.id} onPress={() => onMove(item.id, 1)} />
-            <SmallButton label="Delete" disabled={busyId === item.id} danger onPress={() => onDelete(item.id)} />
+            <SmallButton label="Up" disabled={uploadingLabel !== null || index === 0 || busyId === item.id} onPress={() => onMove(item.id, -1)} />
+            <SmallButton label="Down" disabled={uploadingLabel !== null || index === media.length - 1 || busyId === item.id} onPress={() => onMove(item.id, 1)} />
+            <SmallButton label="Delete" disabled={uploadingLabel !== null || busyId === item.id} danger onPress={() => onDelete(item.id)} />
           </View>
         </View>
       ))}
@@ -1365,8 +1372,8 @@ const styles = StyleSheet.create({
   summaryRow: { borderBottomColor: theme.colors.border, borderBottomWidth: 1, gap: theme.spacing.xs, paddingBottom: theme.spacing.sm },
   summaryValue: { color: theme.colors.muted, fontSize: 15 },
   mediaRow: { alignItems: 'center', borderColor: theme.colors.border, borderRadius: theme.radius.sm, borderWidth: 1, flexDirection: 'row', gap: theme.spacing.sm, padding: theme.spacing.sm },
-  mediaThumb: { alignItems: 'center', backgroundColor: theme.colors.surface, borderRadius: theme.radius.sm, height: 52, justifyContent: 'center', width: 52 },
-  mediaNumber: { color: theme.colors.primary, fontSize: 18, fontWeight: '700' },
+  mediaThumb: { alignItems: 'center', backgroundColor: theme.colors.surface, borderRadius: theme.radius.sm, height: 52, justifyContent: 'center', overflow: 'hidden', width: 52 },
+  mediaImage: { height: 52, width: 52 },
   mediaBody: { flex: 1 },
   mediaActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.xs, justifyContent: 'flex-end', maxWidth: 132 },
   smallButton: { borderColor: theme.colors.border, borderRadius: theme.radius.sm, borderWidth: 1, paddingHorizontal: theme.spacing.sm, paddingVertical: theme.spacing.xs },

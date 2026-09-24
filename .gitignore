@@ -4,6 +4,7 @@ node_modules/
 dist/
 .expo/
 coverage/
+.local-media/
 .env
 .env.*
 !.env.example
