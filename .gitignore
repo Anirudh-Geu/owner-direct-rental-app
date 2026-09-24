@@ -3,6 +3,9 @@ node_modules/
 .tmp/
 dist/
 .expo/
+# Expo typed-route generation runs from the mobile app root and writes these files.
+apps/mobile/.gitignore
+apps/mobile/expo-env.d.ts
 coverage/
 .local-media/
 .env
