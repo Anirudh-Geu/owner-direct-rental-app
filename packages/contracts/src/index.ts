@@ -33,6 +33,7 @@ export const ErrorCodeSchema = z.enum([
   'VERSION_CONFLICT',
   'STATE_CONFLICT',
   'UPLOAD_REJECTED',
+  'MEDIA_CONFIGURATION_ERROR',
   'BLOCKED',
   'SUSPENDED',
   'INTERNAL_ERROR',
@@ -342,13 +343,31 @@ export const ListingCostDraftSchema = z
   })
   .strict();
 
+const ListingAvailabilityDateSchema = z
+  .string()
+  .datetime()
+  .refine((value) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T/.exec(value);
+    if (!match) return false;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const parsed = new Date(value);
+    return (
+      Number.isFinite(parsed.getTime()) &&
+      parsed.getUTCFullYear() === year &&
+      parsed.getUTCMonth() === month - 1 &&
+      parsed.getUTCDate() === day
+    );
+  }, 'Availability date must be a valid calendar date');
+
 export const ListingDetailsDraftSchema = z
   .object({
     furnishing: z.enum(['unfurnished', 'semi_furnished', 'furnished']).optional(),
     floor: z.number().int().min(-2).max(200).optional(),
     totalFloors: z.number().int().min(0).max(200).optional(),
     sizeSqFt: z.number().int().min(20).max(100_000).optional(),
-    availabilityDate: z.string().datetime().optional(),
+    availabilityDate: ListingAvailabilityDateSchema.optional(),
     minimumStayMonths: z.number().int().min(0).max(120).optional(),
     noticePeriodDays: z.number().int().min(0).max(365).optional(),
     lockInMonths: z.number().int().min(0).max(120).optional(),
@@ -393,7 +412,7 @@ export const ListingUnitDraftSchema = z
     totalBeds: z.number().int().min(1).max(500).optional(),
     availableBeds: z.number().int().min(0).max(500).optional(),
     rentOverrideRupees: RupeesSchema.optional(),
-    availabilityDate: z.string().datetime().optional(),
+    availabilityDate: ListingAvailabilityDateSchema.optional(),
     genderPolicy: z.enum(['male', 'female', 'any', 'family', 'other']).optional(),
     status: z.enum(['draft', 'available', 'occupied', 'paused']).optional(),
     version: z.number().int().min(1).optional(),
@@ -1612,6 +1631,7 @@ export interface MediaProvider {
     publicId: string;
     mimeType: string;
     sizeBytes: number;
+    uploadBaseUrl?: string;
   }): Promise<SignedListingPhotoUploadResponse>;
   verifySignedUploadParams(input: {
     publicId: string;

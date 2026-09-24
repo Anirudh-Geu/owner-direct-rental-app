@@ -123,10 +123,11 @@ export class AdminListingReviewService {
     const media = await this.listActiveMedia(snapshot.listing);
     const cover = media.find((asset) => asset.guidedLabel === 'cover') ?? media[0];
     const reviewListing = listingForReview(snapshot.listing);
+    const draft = reviewListing.draft ?? {};
     return {
       listingId: snapshot.listing.id,
       category: reviewListing.category,
-      ...(reviewListing.draft.title ? { title: reviewListing.draft.title } : {}),
+      ...(draft.title ? { title: draft.title } : {}),
       status: 'manual_review',
       version: snapshot.listing.version,
       ...(reviewListing.submittedAt
@@ -134,14 +135,14 @@ export class AdminListingReviewService {
         : {}),
       updatedAt: snapshot.listing.updatedAt.toISOString(),
       location: {
-        ...(reviewListing.draft.location?.address?.city
-          ? { city: reviewListing.draft.location.address.city }
+        ...(draft.location?.address?.city
+          ? { city: draft.location.address.city }
           : {}),
-        ...(reviewListing.draft.location?.address?.locality
-          ? { locality: reviewListing.draft.location.address.locality }
+        ...(draft.location?.address?.locality
+          ? { locality: draft.location.address.locality }
           : {}),
-        ...(reviewListing.draft.location?.publicLocationLabel
-          ? { publicLocationLabel: reviewListing.draft.location.publicLocationLabel }
+        ...(draft.location?.publicLocationLabel
+          ? { publicLocationLabel: draft.location.publicLocationLabel }
           : {}),
       },
       publisher: await this.publisherSummary(snapshot),
@@ -193,7 +194,7 @@ export class AdminListingReviewService {
       declaredAge18: snapshot.declaration?.declaredAge18 ?? false,
       declaredNoBrokerage:
         snapshot.declaration?.declaredNoBrokerage ??
-        snapshot.listing.draft.zeroBrokerageClaimed === true,
+        (snapshot.listing.draft ?? {}).zeroBrokerageClaimed === true,
       acceptedAt: (snapshot.declaration?.acceptedAt ?? snapshot.listing.submittedAt ?? snapshot.listing.updatedAt).toISOString(),
     };
   }
@@ -218,30 +219,33 @@ export class AdminListingReviewService {
   }
 }
 
-const toAdminReviewListingDto = (listing: StoredListing): AdminReviewListingDto => ({
-  id: listing.id,
-  category: listing.category,
-  publisherRole: listing.publisherRole,
-  status: listing.status,
-  draft: listing.draft,
-  missingRequiredFields: getMissingListingRequiredFields({
+const toAdminReviewListingDto = (listing: StoredListing): AdminReviewListingDto => {
+  const draft = listing.draft ?? {};
+  return {
+    id: listing.id,
     category: listing.category,
     publisherRole: listing.publisherRole,
-    ...(listing.draft.title !== undefined ? { title: listing.draft.title } : {}),
-    ...(listing.draft.location !== undefined ? { location: listing.draft.location } : {}),
-    ...(listing.draft.cost !== undefined ? { cost: listing.draft.cost } : {}),
-    ...(listing.draft.details !== undefined ? { details: listing.draft.details } : {}),
-    ...(listing.draft.policies !== undefined ? { policies: listing.draft.policies } : {}),
-    ...(listing.draft.amenities !== undefined ? { amenities: listing.draft.amenities } : {}),
-    ...(listing.draft.zeroBrokerageClaimed !== undefined
-      ? { zeroBrokerageClaimed: listing.draft.zeroBrokerageClaimed }
-      : {}),
-  }),
-  version: listing.version,
-  ...(listing.submittedAt ? { submittedAt: listing.submittedAt.toISOString() } : {}),
-  createdAt: listing.createdAt.toISOString(),
-  updatedAt: listing.updatedAt.toISOString(),
-});
+    status: listing.status,
+    draft,
+    missingRequiredFields: getMissingListingRequiredFields({
+      category: listing.category,
+      publisherRole: listing.publisherRole,
+      ...(draft.title !== undefined ? { title: draft.title } : {}),
+      ...(draft.location !== undefined ? { location: draft.location } : {}),
+      ...(draft.cost !== undefined ? { cost: draft.cost } : {}),
+      ...(draft.details !== undefined ? { details: draft.details } : {}),
+      ...(draft.policies !== undefined ? { policies: draft.policies } : {}),
+      ...(draft.amenities !== undefined ? { amenities: draft.amenities } : {}),
+      ...(draft.zeroBrokerageClaimed !== undefined
+        ? { zeroBrokerageClaimed: draft.zeroBrokerageClaimed }
+        : {}),
+    }),
+    version: listing.version,
+    ...(listing.submittedAt ? { submittedAt: listing.submittedAt.toISOString() } : {}),
+    createdAt: listing.createdAt.toISOString(),
+    updatedAt: listing.updatedAt.toISOString(),
+  };
+};
 
 const toDecisionListingDto = (listing: StoredListing): AdminReviewDecisionListingDto => ({
   id: listing.id,

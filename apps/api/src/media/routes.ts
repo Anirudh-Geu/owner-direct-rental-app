@@ -1,4 +1,4 @@
-import { Router, type RequestHandler } from 'express';
+import express, { Router, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import {
   CompleteListingPhotoUploadRequestSchema,
@@ -16,6 +16,7 @@ import { authenticate, requireAgeDeclaration, requirePermission } from '../middl
 import type { ListingRepository } from '../listings/repository.js';
 import type { MediaRepository } from './repository.js';
 import { MediaService } from './service.js';
+import { isLocalDevelopmentMediaProvider } from './localDevelopmentProvider.js';
 
 const mediaReadRateLimit = rateLimit({
   windowMs: 60_000,
@@ -49,6 +50,38 @@ export const createMediaRouter = (
     requireAgeDeclaration,
   ] as const;
 
+  if (isLocalDevelopmentMediaProvider(provider)) {
+    router.post(
+      '/media/local-upload',
+      mediaWriteRateLimit,
+      express.raw({ type: () => true, limit: env.MEDIA_MAX_BYTES + 200_000 }),
+      async (req, res, next) => {
+        try {
+          if (!Buffer.isBuffer(req.body)) {
+            throw new AppError(400, 'UPLOAD_REJECTED', 'Upload body is invalid');
+          }
+          const result = await provider.acceptSignedUpload({
+            contentType: req.header('content-type'),
+            body: req.body,
+            uploadBaseUrl: publicApiBaseUrl(req),
+          });
+          res.status(201).json(result);
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    router.get('/media/local-assets/:assetToken', mediaReadRateLimit, async (req, res, next) => {
+      try {
+        const asset = await provider.readAsset(routeParam(req.params.assetToken));
+        res.type(asset.mimeType).send(asset.bytes);
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
+
   router.post(
     '/listings/:id/media/sign',
     mediaWriteRateLimit,
@@ -60,6 +93,7 @@ export const createMediaRouter = (
           req.user!,
           routeParam(req.params.id),
           input,
+          publicApiBaseUrl(req),
         );
         res.json({ ok: true, data: { upload }, meta: { correlationId: req.correlationId } });
       } catch (error) {
@@ -161,3 +195,18 @@ const requireActivePublisherRole: RequestHandler = (req, _res, next) => {
 
 const routeParam = (value: string | string[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? '';
+
+const publicApiBaseUrl = (req: Parameters<RequestHandler>[0]) => {
+  const forwardedProto = req.header('x-forwarded-proto')?.split(',')[0]?.trim();
+  const forwardedHost = req.header('x-forwarded-host')?.split(',')[0]?.trim();
+  const protocol = forwardedProto || req.protocol;
+  const host = forwardedHost || req.get('host');
+  if (!host) {
+    throw new AppError(
+      503,
+      'MEDIA_CONFIGURATION_ERROR',
+      'Media upload target could not be derived from the API request host',
+    );
+  }
+  return `${protocol}://${host}/api/v1`;
+};

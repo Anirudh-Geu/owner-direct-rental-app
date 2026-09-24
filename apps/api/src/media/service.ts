@@ -30,6 +30,7 @@ export class MediaService {
     user: AuthenticatedUser,
     listingId: string,
     input: SignedListingPhotoUploadRequest,
+    uploadBaseUrl?: string,
   ) {
     const listing = await this.requireOwnedDraft(user, listingId);
     this.assertAllowedPhoto(input.mimeType, input.sizeBytes);
@@ -38,6 +39,7 @@ export class MediaService {
       publicId,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
+      ...(uploadBaseUrl ? { uploadBaseUrl } : {}),
     });
   }
 

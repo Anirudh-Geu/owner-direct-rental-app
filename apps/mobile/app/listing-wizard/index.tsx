@@ -5,6 +5,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -43,6 +44,8 @@ import {
   NavigationAuthorizationController,
   SubmissionController,
   amenitiesCatalog,
+  availabilityDateInput,
+  availabilityDateValidationMessage,
   canSubmitWithSaveState,
   categoryText,
   createInitialDraft,
@@ -54,6 +57,7 @@ import {
   hasPublisherAccess,
   missingGuidedPhotoLabels,
   ownerFacingSubmissionMessage,
+  parseAvailabilityDateInput,
   requiredGuidedPhotoLabels,
   shouldConfirmNavigation,
   toUpdateRequest,
@@ -87,6 +91,7 @@ export default function ListingWizardScreen() {
   });
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [clientValidationError, setClientValidationError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submission, setSubmission] = useState<ListingSubmissionResult | null>(null);
   const submitAttemptKey = useRef<string | null>(null);
@@ -249,6 +254,13 @@ export default function ListingWizardScreen() {
     );
   };
 
+  const handleClientValidationError = useCallback((nextError: string) => {
+    setClientValidationError(nextError);
+    if (!nextError) {
+      setError((current) => (current === availabilityDateValidationMessage ? '' : current));
+    }
+  }, []);
+
   const refreshMedia = async (identityToken = token, id = listingId) => {
     if (!identityToken || !id) return;
     const result = await listListingMedia(identityToken, id);
@@ -300,6 +312,10 @@ export default function ListingWizardScreen() {
     try {
       setError('');
       if (nextStep !== 'type') {
+        if (clientValidationError) {
+          setError(clientValidationError);
+          return;
+        }
         const ensuredId = await ensureDraft();
         await autosave.current?.flush();
         if (autosave.current && !canSubmitWithSaveState(autosave.current.state)) {
@@ -336,6 +352,7 @@ export default function ListingWizardScreen() {
 
   const choosePhoto = async (guidedLabel: GuidedPhotoLabel) => {
     if (!token || !listingId) return;
+    if (uploadingLabel) return;
     try {
       setError('');
       const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
@@ -419,6 +436,10 @@ export default function ListingWizardScreen() {
     if (!token || !listingId || !deviceId || submitting || !autosave.current) return;
     try {
       setError('');
+      if (clientValidationError) {
+        setError(clientValidationError);
+        return;
+      }
       const result = await guardedSubmit({
         autosave: autosave.current,
         acceptance,
@@ -481,6 +502,10 @@ export default function ListingWizardScreen() {
     if (!autosave.current) return;
     try {
       setError('');
+      if (clientValidationError) {
+        setError(clientValidationError);
+        return;
+      }
       autosave.current.retry();
       await autosave.current.flush();
       setMessage(autosave.current.state === 'saved' ? 'Draft saved.' : 'Save still needs attention.');
@@ -514,6 +539,7 @@ export default function ListingWizardScreen() {
       const nextDraft = draftFromListing(authoritative);
       setDraft(nextDraft);
       setVersion(authoritative.version);
+      setClientValidationError('');
       attachAutosave(token, listingId, nextDraft, authoritative.version);
       await saveDraftReference({
         listingId,
@@ -566,7 +592,13 @@ export default function ListingWizardScreen() {
         {step === 'type' && <TypeStep draft={draft} onChange={updateDraft} />}
         {step === 'location' && <LocationStep draft={draft} onChange={updateDraft} />}
         {step === 'costs' && <CostsStep draft={draft} onChange={updateDraft} />}
-        {step === 'details' && <DetailsStep draft={draft} onChange={updateDraft} />}
+        {step === 'details' && (
+          <DetailsStep
+            draft={draft}
+            onChange={updateDraft}
+            onClientValidationError={handleClientValidationError}
+          />
+        )}
         {step === 'amenities' && <AmenitiesStep draft={draft} onChange={updateDraft} />}
         {step === 'photos' && (
           <PhotosStep
@@ -703,13 +735,46 @@ function CostsStep({
 function DetailsStep({
   draft,
   onChange,
+  onClientValidationError,
 }: {
   draft: ListingWizardDraft;
   onChange: (draft: ListingWizardDraft) => void;
+  onClientValidationError: (error: string) => void;
 }) {
   const details = draft.details ?? {};
   const fields = visibleDetailFieldsForCategory(draft.category);
   const setDetails = (patch: typeof details) => onChange({ ...draft, details: { ...details, ...patch } });
+  const [availabilityText, setAvailabilityText] = useState(() =>
+    availabilityDateInput(details.availabilityDate),
+  );
+  const [availabilityError, setAvailabilityError] = useState('');
+
+  useEffect(() => {
+    if (!availabilityError) {
+      setAvailabilityText(availabilityDateInput(details.availabilityDate));
+    }
+  }, [details.availabilityDate, availabilityError]);
+
+  useEffect(
+    () => () => {
+      onClientValidationError('');
+    },
+    [onClientValidationError],
+  );
+
+  const changeAvailabilityDate = (value: string) => {
+    setAvailabilityText(value);
+    const parsed = parseAvailabilityDateInput(value);
+    if (!parsed.ok) {
+      setAvailabilityError(parsed.error);
+      onClientValidationError(parsed.error);
+      return;
+    }
+    setAvailabilityError('');
+    onClientValidationError('');
+    setDetails({ availabilityDate: parsed.isoDate });
+  };
+
   return (
     <Section title="Property details">
       <Field label="Title" value={draft.title ?? ''} onChangeText={(value) => onChange({ ...draft, title: value })} />
@@ -724,7 +789,15 @@ function DetailsStep({
       {fields.includes('details.floor') && <NumberField label="Floor" value={details.floor} onChange={(value) => setDetails({ floor: value })} />}
       {fields.includes('details.floorsInHouse') && <NumberField label="Floors in house" value={details.floorsInHouse} onChange={(value) => setDetails({ floorsInHouse: value })} />}
       {fields.includes('details.sizeSqFt') && <NumberField label="Size in sq ft" value={details.sizeSqFt} onChange={(value) => setDetails({ sizeSqFt: value })} />}
-      <Field label="Availability date" value={dateInput(details.availabilityDate)} placeholder="YYYY-MM-DD" onChangeText={(value) => setDetails({ availabilityDate: value ? `${value}T00:00:00.000Z` : undefined })} />
+      <Field
+        label="Availability date"
+        value={availabilityText}
+        placeholder="YYYY-MM-DD"
+        helper="Use YYYY-MM-DD."
+        error={availabilityError}
+        maxLength={10}
+        onChangeText={changeAvailabilityDate}
+      />
       <NumberField label="Minimum stay months" value={details.minimumStayMonths} onChange={(value) => setDetails({ minimumStayMonths: value })} />
       <NumberField label="Notice period days" value={details.noticePeriodDays} onChange={(value) => setDetails({ noticePeriodDays: value })} />
       <Segmented
@@ -864,6 +937,7 @@ function PhotosStep({
             title={uploadingLabel === label ? 'Uploading...' : `Add ${guidedPhotoLabelText[label]}`}
             onPress={() => onPick(label)}
             busy={uploadingLabel === label}
+            disabled={uploadingLabel !== null}
             secondary
           />
         ))}
@@ -876,16 +950,20 @@ function PhotosStep({
       {media.map((item, index) => (
         <View key={item.id} style={styles.mediaRow}>
           <View style={styles.mediaThumb}>
-            <Text style={styles.mediaNumber}>{index + 1}</Text>
+            <Image
+              accessibilityLabel={`${guidedPhotoLabelText[item.guidedLabel ?? 'other']} photo`}
+              source={{ uri: item.urls.thumbnail }}
+              style={styles.mediaImage}
+            />
           </View>
           <View style={styles.mediaBody}>
             <Text style={styles.label}>{guidedPhotoLabelText[item.guidedLabel ?? 'other']}</Text>
             <Text style={styles.helper}>{item.width} x {item.height} • {Math.round(item.bytes / 1024)} KB</Text>
           </View>
           <View style={styles.mediaActions}>
-            <SmallButton label="Up" disabled={index === 0 || busyId === item.id} onPress={() => onMove(item.id, -1)} />
-            <SmallButton label="Down" disabled={index === media.length - 1 || busyId === item.id} onPress={() => onMove(item.id, 1)} />
-            <SmallButton label="Delete" disabled={busyId === item.id} danger onPress={() => onDelete(item.id)} />
+            <SmallButton label="Up" disabled={uploadingLabel !== null || index === 0 || busyId === item.id} onPress={() => onMove(item.id, -1)} />
+            <SmallButton label="Down" disabled={uploadingLabel !== null || index === media.length - 1 || busyId === item.id} onPress={() => onMove(item.id, 1)} />
+            <SmallButton label="Delete" disabled={uploadingLabel !== null || busyId === item.id} danger onPress={() => onDelete(item.id)} />
           </View>
         </View>
       ))}
@@ -1009,24 +1087,42 @@ function Field({
   onChangeText,
   placeholder,
   keyboardType,
+  helper,
+  error,
+  maxLength,
 }: {
   label: string;
   value: string;
   onChangeText: (value: string) => void;
   placeholder?: string;
   keyboardType?: 'default' | 'number-pad';
+  helper?: string;
+  error?: string;
+  maxLength?: number;
 }) {
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
+      {helper ? (
+        <Text style={styles.helper}>
+          {helper}
+        </Text>
+      ) : null}
       <TextInput
+        accessibilityHint={error || helper}
         accessibilityLabel={label}
         keyboardType={keyboardType ?? 'default'}
+        maxLength={maxLength}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        style={styles.input}
+        style={[styles.input, error && styles.inputError]}
         value={value}
       />
+      {error ? (
+        <Text accessibilityRole="alert" style={styles.errorText}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -1191,7 +1287,6 @@ const splitList = (value: string) =>
     .map((item) => item.trim())
     .filter(Boolean);
 
-const dateInput = (value?: string) => (value ? value.slice(0, 10) : '');
 const formatRupees = (value?: number) => (value === undefined ? 'Missing' : `₹${value.toLocaleString('en-IN')}`);
 const stableKey = (prefix: string) => `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
 const platformName = () =>
@@ -1246,6 +1341,7 @@ const styles = StyleSheet.create({
   field: { gap: theme.spacing.sm },
   label: { color: theme.colors.text, fontSize: 14, fontWeight: '600' },
   input: { borderColor: theme.colors.border, borderRadius: theme.radius.sm, borderWidth: 1, color: theme.colors.text, fontSize: 16, minHeight: 48, padding: theme.spacing.md },
+  inputError: { borderColor: theme.colors.danger },
   multiline: { minHeight: 108, textAlignVertical: 'top' },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
@@ -1276,8 +1372,8 @@ const styles = StyleSheet.create({
   summaryRow: { borderBottomColor: theme.colors.border, borderBottomWidth: 1, gap: theme.spacing.xs, paddingBottom: theme.spacing.sm },
   summaryValue: { color: theme.colors.muted, fontSize: 15 },
   mediaRow: { alignItems: 'center', borderColor: theme.colors.border, borderRadius: theme.radius.sm, borderWidth: 1, flexDirection: 'row', gap: theme.spacing.sm, padding: theme.spacing.sm },
-  mediaThumb: { alignItems: 'center', backgroundColor: theme.colors.surface, borderRadius: theme.radius.sm, height: 52, justifyContent: 'center', width: 52 },
-  mediaNumber: { color: theme.colors.primary, fontSize: 18, fontWeight: '700' },
+  mediaThumb: { alignItems: 'center', backgroundColor: theme.colors.surface, borderRadius: theme.radius.sm, height: 52, justifyContent: 'center', overflow: 'hidden', width: 52 },
+  mediaImage: { height: 52, width: 52 },
   mediaBody: { flex: 1 },
   mediaActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.xs, justifyContent: 'flex-end', maxWidth: 132 },
   smallButton: { borderColor: theme.colors.border, borderRadius: theme.radius.sm, borderWidth: 1, paddingHorizontal: theme.spacing.sm, paddingVertical: theme.spacing.xs },

@@ -5,6 +5,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { OwnerListingDtoSchema, listingCategories } from '@rental/contracts';
 import { createApp } from '../app.js';
 import { DevelopmentAuthenticationProvider } from '../auth/development.js';
 import { InMemoryAuthRepository } from '../auth/memoryRepository.js';
@@ -57,18 +58,20 @@ const createMongoSubmissionTestApp = (
   };
 };
 
-const token = (id: string) => `Bearer dev:${id}:owner:+1555888${id.padStart(4, '0')}`;
+const token = (id: string, role: 'owner' | 'pg_manager' = 'owner') =>
+  `Bearer dev:${id}:${role}:+1555888${id.padStart(4, '0')}`;
 
 const activateOwner = async (
   app: ReturnType<typeof createMongoSubmissionTestApp>['app'],
   auth: string,
+  activeRole: 'owner' | 'pg_manager' = 'owner',
 ) => {
   const session = await request(app)
     .post('/api/v1/session')
     .set('Authorization', auth)
     .send({
-      activeRole: 'owner',
-      device: { deviceId: `mongo-submit-${auth.slice(-6)}`, platform: 'android' },
+      activeRole,
+      device: { deviceId: `mongo-submit-${activeRole}-${auth.slice(-6)}`, platform: 'android' },
     });
   await request(app)
     .post('/api/v1/me/age-declaration')
@@ -306,6 +309,73 @@ afterAll(async () => {
 });
 
 describe('Phase 3C Mongo-backed listing submission transactions', () => {
+  it('creates schema-valid Step 1 drafts for every category and publisher role', async () => {
+    const context = createMongoSubmissionTestApp();
+    const roles = [
+      { activeRole: 'owner' as const, publisherRole: 'property_owner' as const, idBase: 920 },
+      { activeRole: 'pg_manager' as const, publisherRole: 'pg_manager' as const, idBase: 940 },
+    ];
+
+    for (const role of roles) {
+      for (const [index, category] of listingCategories.entries()) {
+        const auth = token(String(role.idBase + index), role.activeRole);
+        await activateOwner(context.app, auth, role.activeRole);
+        const created = await request(context.app)
+          .post('/api/v1/listings')
+          .set('Authorization', auth)
+          .send({ category });
+
+        expect(created.status).toBe(201);
+        const listing = OwnerListingDtoSchema.parse(created.body.data.listing);
+        expect(listing.category).toBe(category);
+        expect(listing.publisherRole).toBe(role.publisherRole);
+        expect(listing.status).toBe('draft');
+        expect(listing.draft).toEqual({});
+        expect(listing.draft.title).toBeUndefined();
+        expect(listing.missingRequiredFields).toEqual(
+          expect.arrayContaining([{ key: 'title', labelKey: 'listing.required.title' }]),
+        );
+
+        if (index === 0) {
+          const submitted = await request(context.app)
+            .post(`/api/v1/listings/${listing.id}/submit`)
+            .set('Authorization', auth)
+            .set('Idempotency-Key', `mongo-submit-incomplete-${role.activeRole}`)
+            .send(submitBody(listing.version));
+
+          expect(submitted.status).toBe(400);
+          expect(submitted.body.error.code).toBe('VALIDATION_FAILED');
+          expect(submitted.body.error.details.status).toBe('draft');
+          expect(submitted.body.error.details.reasonCodes).toContain('required_fields_missing');
+        }
+      }
+    }
+  });
+
+  it('keeps complete draft response fields unchanged', async () => {
+    const context = createMongoSubmissionTestApp();
+    const auth = token('960');
+    await activateOwner(context.app, auth);
+    const draft = completeDraft('Complete response flat');
+
+    const created = await request(context.app)
+      .post('/api/v1/listings')
+      .set('Authorization', auth)
+      .send(draft);
+    const listing = OwnerListingDtoSchema.parse(created.body.data.listing);
+
+    expect(created.status).toBe(201);
+    expect(listing.draft).toEqual({
+      title: draft.title,
+      location: draft.location,
+      cost: draft.cost,
+      details: draft.details,
+      policies: draft.policies,
+      amenities: draft.amenities,
+      zeroBrokerageClaimed: true,
+    });
+  });
+
   it('persists declaration, check, audit, fingerprint, and idempotency records consistently', async () => {
     const context = createMongoSubmissionTestApp();
     const auth = token('901');

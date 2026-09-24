@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   ApiErrorSchema,
   CompleteListingPhotoUploadRequestSchema,
+  ErrorCodeSchema,
   HealthDataSchema,
   ListingDraftCreateRequestSchema,
+  ListingDraftUpdateRequestSchema,
+  OwnerListingDtoSchema,
   OwnerMediaDtoSchema,
   PublicListingDtoSchema,
   ReorderListingMediaRequestSchema,
@@ -26,6 +29,10 @@ describe('shared contracts', () => {
 });
 
 describe('Phase 3B media contracts', () => {
+  it('includes a machine-readable media configuration error code', () => {
+    expect(ErrorCodeSchema.parse('MEDIA_CONFIGURATION_ERROR')).toBe('MEDIA_CONFIGURATION_ERROR');
+  });
+
   it('accepts only approved photo upload requests', () => {
     expect(
       SignedListingPhotoUploadRequestSchema.safeParse({
@@ -143,6 +150,39 @@ describe('Phase 3A listing contracts', () => {
         { key: 'publisherDeclaration', labelKey: 'listing.required.publisherDeclaration' },
       ]),
     );
+  });
+
+  it('allows owner draft DTOs to omit later-step fields', () => {
+    const parsed = OwnerListingDtoSchema.parse({
+      id: 'listing-1',
+      ownerId: 'owner-1',
+      category: 'flat',
+      publisherRole: 'property_owner',
+      status: 'draft',
+      draft: {},
+      missingRequiredFields: [{ key: 'title', labelKey: 'listing.required.title' }],
+      version: 1,
+      createdAt: new Date('2026-09-23T00:00:00.000Z').toISOString(),
+      updatedAt: new Date('2026-09-23T00:00:00.000Z').toISOString(),
+    });
+
+    expect(parsed.draft).toEqual({});
+    expect(parsed.draft.title).toBeUndefined();
+  });
+
+  it('rejects impossible listing availability dates', () => {
+    expect(
+      ListingDraftUpdateRequestSchema.safeParse({
+        version: 1,
+        details: { availabilityDate: '2026-02-30T00:00:00.000Z' },
+      }).success,
+    ).toBe(false);
+    expect(
+      ListingDraftUpdateRequestSchema.safeParse({
+        version: 1,
+        details: { availabilityDate: '2026-02-28T00:00:00.000Z' },
+      }).success,
+    ).toBe(true);
   });
 
   it('keeps private address out of public DTOs', () => {

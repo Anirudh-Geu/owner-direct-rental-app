@@ -375,7 +375,7 @@ const propertySchema = new Schema<PropertyDocument>(
       state: String,
     },
   },
-  { timestamps: true, collection: 'properties' },
+  { timestamps: true, collection: 'properties', minimize: false },
 );
 propertySchema.index({ ownerId: 1, status: 1, updatedAt: -1 });
 propertySchema.index({ status: 1, category: 1, updatedAt: -1 });
@@ -1483,7 +1483,7 @@ export class MongooseListingRepository implements ListingRepository {
               ...declarationInput,
               propertyId: input.listingId,
               publisherRole: current.publisherRole,
-              declaredNoBrokerage: current.draft.zeroBrokerageClaimed === true,
+              declaredNoBrokerage: storedCurrent.draft.zeroBrokerageClaimed === true,
             },
           ],
           { session, ordered: true },
@@ -2226,7 +2226,7 @@ export const toStoredListing = (record: PropertyDocument): StoredListing => ({
   category: record.category,
   publisherRole: record.publisherRole,
   status: record.status,
-  draft: record.draft,
+  draft: record.draft ?? {},
   version: record.version,
   ...(record.createIdempotencyKey ? { createIdempotencyKey: record.createIdempotencyKey } : {}),
   ...(record.declarationId ? { declarationId: record.declarationId } : {}),
@@ -2595,19 +2595,20 @@ const toRequiredFieldSource = (
   listing: StoredListing,
   overrides: Partial<ListingRequiredFieldSource> = {},
 ): ListingRequiredFieldSource => {
+  const draft = listing.draft ?? {};
   const source: ListingRequiredFieldSource = {
     category: listing.category,
     publisherRole: listing.publisherRole,
     ...overrides,
   };
-  if (listing.draft.title !== undefined) source.title = listing.draft.title;
-  if (listing.draft.location !== undefined) source.location = listing.draft.location;
-  if (listing.draft.cost !== undefined) source.cost = listing.draft.cost;
-  if (listing.draft.details !== undefined) source.details = listing.draft.details;
-  if (listing.draft.policies !== undefined) source.policies = listing.draft.policies;
-  if (listing.draft.amenities !== undefined) source.amenities = listing.draft.amenities;
-  if (listing.draft.zeroBrokerageClaimed !== undefined) {
-    source.zeroBrokerageClaimed = listing.draft.zeroBrokerageClaimed;
+  if (draft.title !== undefined) source.title = draft.title;
+  if (draft.location !== undefined) source.location = draft.location;
+  if (draft.cost !== undefined) source.cost = draft.cost;
+  if (draft.details !== undefined) source.details = draft.details;
+  if (draft.policies !== undefined) source.policies = draft.policies;
+  if (draft.amenities !== undefined) source.amenities = draft.amenities;
+  if (draft.zeroBrokerageClaimed !== undefined) {
+    source.zeroBrokerageClaimed = draft.zeroBrokerageClaimed;
   }
   return source;
 };

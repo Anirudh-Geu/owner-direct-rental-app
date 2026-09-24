@@ -197,6 +197,34 @@ describe('Phase 3A listing draft API', () => {
     expect(mine.body.data.results).toHaveLength(1);
   });
 
+  it('rejects invalid availability dates with a machine-readable validation error', async () => {
+    const app = createTestApp();
+    const auth = token('112', 'owner');
+    await activatePublisher(app, auth, 'owner');
+    const created = await request(app)
+      .post('/api/v1/listings')
+      .set('Authorization', auth)
+      .send({ category: 'flat' });
+
+    const updated = await request(app)
+      .patch(`/api/v1/listings/${created.body.data.listing.id}`)
+      .set('Authorization', auth)
+      .send({
+        version: 1,
+        details: { availabilityDate: '2026-02-30T00:00:00.000Z' },
+      });
+
+    expect(updated.status).toBe(400);
+    expect(updated.body.error.code).toBe('VALIDATION_FAILED');
+    expect(updated.body.error.details).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: ['details', 'availabilityDate'],
+        }),
+      ]),
+    );
+  });
+
   it('returns stale-version conflicts', async () => {
     const app = createTestApp();
     const auth = token('107', 'owner');

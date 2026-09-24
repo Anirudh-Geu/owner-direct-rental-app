@@ -7,7 +7,7 @@ import { MongooseAuthRepository } from './auth/mongooseRepository.js';
 import { connectDatabase, disconnectDatabase } from './db/mongoose.js';
 import { MongooseListingRepository } from './listings/mongooseRepository.js';
 import { CloudinaryMediaProvider } from './media/cloudinaryProvider.js';
-import { FakeMediaProvider } from './media/fakeProvider.js';
+import { LocalDevelopmentMediaProvider } from './media/localDevelopmentProvider.js';
 import { MongooseMediaRepository } from './media/mongooseRepository.js';
 import { MongooseDiscoveryRepository } from './discovery/mongooseRepository.js';
 
@@ -19,10 +19,7 @@ const auth =
 const mediaProvider =
   env.CLOUDINARY_CLOUD_NAME && env.CLOUDINARY_API_KEY && env.CLOUDINARY_API_SECRET
     ? new CloudinaryMediaProvider(env)
-    : new FakeMediaProvider({
-        ttlSeconds: env.CLOUDINARY_SIGNATURE_TTL_SECONDS,
-        maxBytes: env.MEDIA_MAX_BYTES,
-      });
+    : new LocalDevelopmentMediaProvider(env);
 const app = createApp(
   env,
   auth,

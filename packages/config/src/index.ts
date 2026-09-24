@@ -59,6 +59,7 @@ export const environmentSchema = z
     CLOUDINARY_API_SECRET: z.string().optional(),
     CLOUDINARY_UPLOAD_FOLDER: z.string().trim().min(1).default('rental-marketplace'),
     CLOUDINARY_SIGNATURE_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
+    MEDIA_LOCAL_STORAGE_DIR: z.string().trim().min(1).default('.local-media'),
     MEDIA_MAX_BYTES: z.coerce.number().int().min(1).max(20_000_000).default(8_000_000),
     MEDIA_MAX_PHOTOS_PER_LISTING: z.coerce.number().int().min(1).max(40).default(12),
   })

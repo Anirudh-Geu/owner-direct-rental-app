@@ -277,7 +277,7 @@ export const toOwnerListingDto = (listing: StoredListing): OwnerListingDto => ({
   category: listing.category,
   publisherRole: listing.publisherRole,
   status: listing.status,
-  draft: listing.draft,
+  draft: listing.draft ?? {},
   missingRequiredFields: getMissingListingRequiredFields(toRequiredFieldSource(listing)),
   version: listing.version,
   ...(listing.pendingRevision
@@ -347,19 +347,20 @@ const toRequiredFieldSource = (
   listing: StoredListing,
   overrides: Partial<ListingRequiredFieldSource> = {},
 ): ListingRequiredFieldSource => {
+  const draft = listing.draft ?? {};
   const source: ListingRequiredFieldSource = {
     category: listing.category,
     publisherRole: listing.publisherRole,
     ...overrides,
   };
-  if (listing.draft.title !== undefined) source.title = listing.draft.title;
-  if (listing.draft.location !== undefined) source.location = listing.draft.location;
-  if (listing.draft.cost !== undefined) source.cost = listing.draft.cost;
-  if (listing.draft.details !== undefined) source.details = listing.draft.details;
-  if (listing.draft.policies !== undefined) source.policies = listing.draft.policies;
-  if (listing.draft.amenities !== undefined) source.amenities = listing.draft.amenities;
-  if (listing.draft.zeroBrokerageClaimed !== undefined) {
-    source.zeroBrokerageClaimed = listing.draft.zeroBrokerageClaimed;
+  if (draft.title !== undefined) source.title = draft.title;
+  if (draft.location !== undefined) source.location = draft.location;
+  if (draft.cost !== undefined) source.cost = draft.cost;
+  if (draft.details !== undefined) source.details = draft.details;
+  if (draft.policies !== undefined) source.policies = draft.policies;
+  if (draft.amenities !== undefined) source.amenities = draft.amenities;
+  if (draft.zeroBrokerageClaimed !== undefined) {
+    source.zeroBrokerageClaimed = draft.zeroBrokerageClaimed;
   }
   return source;
 };

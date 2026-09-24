@@ -21,6 +21,8 @@ import {
 } from '@rental/contracts';
 import { apiFetch } from '../auth/api';
 
+const providerUploadTimeoutMs = 30_000;
+
 export interface LocalPhotoAsset {
   uri: string;
   fileName: string;
@@ -288,6 +290,7 @@ const uploadToProvider = async (
   upload: SignedListingPhotoUploadResponse,
   asset: LocalPhotoAsset,
 ): Promise<UploadedProviderAsset> => {
+  validateUploadTarget(upload);
   const form = new FormData();
   form.append('file', { uri: asset.uri, name: asset.fileName, type: asset.mimeType } as unknown as Blob);
   form.append('api_key', upload.params.apiKey);
@@ -297,9 +300,14 @@ const uploadToProvider = async (
   form.append('overwrite', String(upload.params.overwrite));
   form.append('unique_filename', String(upload.params.uniqueFilename));
   form.append('use_filename', String(upload.params.useFilename));
+  if (upload.provider === 'memory') {
+    if (asset.width !== undefined) form.append('width', String(asset.width));
+    if (asset.height !== undefined) form.append('height', String(asset.height));
+  }
 
-  const response = await fetch(upload.uploadUrl, { method: 'POST', body: form });
-  const body = (await response.json()) as Partial<{
+  const response = await providerFetch(upload.uploadUrl, { method: 'POST', body: form });
+  if (!response.ok) throw new Error(providerFailureMessage(response.status));
+  const body = (await parseProviderJson(response)) as Partial<{
     public_id: string;
     version: number;
     signature: string;
@@ -310,7 +318,6 @@ const uploadToProvider = async (
     height: number;
     original_filename: string;
   }>;
-  if (!response.ok) throw new Error('Photo upload failed. Please try again.');
   const mimeType = asset.mimeType;
   if (!mimeType || !isSupportedPhotoMimeType(mimeType)) throw new Error('Unsupported photo type.');
   return {
@@ -325,6 +332,55 @@ const uploadToProvider = async (
     height: requireNumber(body.height),
     originalFilename: body.original_filename ?? asset.fileName,
   };
+};
+
+const validateUploadTarget = (upload: SignedListingPhotoUploadResponse) => {
+  let target: URL;
+  try {
+    target = new URL(upload.uploadUrl);
+  } catch {
+    throw new Error('Photo upload is not configured correctly.');
+  }
+  if (target.protocol !== 'https:' && target.protocol !== 'http:') {
+    throw new Error('Photo upload is not configured correctly.');
+  }
+  const hostname = target.hostname.toLowerCase();
+  const apiBaseUrl = process.env.EXPO_PUBLIC_API_BASE_URL;
+  const apiHostname = apiBaseUrl ? new URL(apiBaseUrl).hostname.toLowerCase() : '';
+  const localOnlyHosts = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1']);
+  if (hostname.endsWith('.test') || (localOnlyHosts.has(hostname) && hostname !== apiHostname)) {
+    throw new Error('Photo upload target is not reachable from this device. Check media configuration.');
+  }
+};
+
+const providerFetch = async (url: string, init: RequestInit) => {
+  const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
+  const timeout = controller ? setTimeout(() => controller.abort(), providerUploadTimeoutMs) : undefined;
+  try {
+    return await fetch(url, { ...init, ...(controller ? { signal: controller.signal } : {}) });
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('Photo upload timed out. Check your connection and try again.');
+    }
+    throw new Error('Photo upload could not reach the upload service. Check your connection and try again.');
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+};
+
+const parseProviderJson = async (response: Response) => {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('Photo provider response was incomplete.');
+  }
+};
+
+const providerFailureMessage = (status: number) => {
+  if (status === 400 || status === 415) return 'Photo upload was rejected. Check the file type and size.';
+  if (status === 408 || status === 504) return 'Photo upload timed out. Check your connection and try again.';
+  if (status >= 500) return 'Photo upload service is temporarily unavailable. Please try again.';
+  return 'Photo upload failed. Please try again.';
 };
 
 const isSupportedPhotoMimeType = (mimeType: string): mimeType is ListingPhotoMimeType =>
