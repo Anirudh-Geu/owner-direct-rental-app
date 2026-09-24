@@ -265,9 +265,9 @@ describe('Phase 3D mobile listing API client', () => {
   });
 
   it('uploads to a physical-device-safe local target with file metadata for finalization', async () => {
-    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://dev-api.lan:3000/api/v1';
     const signedUpload: SignedListingPhotoUploadResponse = {
-      uploadUrl: 'http://192.168.1.25:3000/api/v1/media/local-upload',
+      uploadUrl: 'http://dev-api.lan:3000/api/v1/media/local-upload',
       provider: 'memory',
       publicId: 'folder/listing-1/photo',
       resourceType: 'image',
@@ -344,7 +344,7 @@ describe('Phase 3D mobile listing API client', () => {
   });
 
   it('rejects localhost or placeholder upload targets before provider upload', async () => {
-    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://dev-api.lan:3000/api/v1';
     const signedUpload: SignedListingPhotoUploadResponse = {
       uploadUrl: 'http://localhost:3000/api/v1/media/local-upload',
       provider: 'memory',
@@ -382,9 +382,9 @@ describe('Phase 3D mobile listing API client', () => {
   });
 
   it('surfaces provider network failures with a useful upload error', async () => {
-    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://192.168.1.25:3000/api/v1';
+    process.env.EXPO_PUBLIC_API_BASE_URL = 'http://dev-api.lan:3000/api/v1';
     const signedUpload: SignedListingPhotoUploadResponse = {
-      uploadUrl: 'http://192.168.1.25:3000/api/v1/media/local-upload',
+      uploadUrl: 'http://dev-api.lan:3000/api/v1/media/local-upload',
       provider: 'memory',
       publicId: 'folder/listing-1/photo',
       resourceType: 'image',

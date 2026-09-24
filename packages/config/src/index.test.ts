@@ -24,6 +24,20 @@ describe('environment', () => {
         LISTING_FINGERPRINT_PEPPER: 'fingerprint-pepper-for-staging',
       }).success,
     ).toBe(false));
+  it('rejects incomplete Cloudinary config in production', () =>
+    expect(
+      environmentSchema.safeParse({
+        ...base,
+        APP_ENV: 'production',
+        AUTH_PROVIDER: 'firebase',
+        DEV_AUTH_ENABLED: 'false',
+        FIREBASE_PROJECT_ID: 'p',
+        FIREBASE_CLIENT_EMAIL: 'c',
+        FIREBASE_PRIVATE_KEY: 'k',
+        PHONE_HASH_PEPPER: 'phone-pepper-for-production',
+        LISTING_FINGERPRINT_PEPPER: 'fingerprint-pepper-for-production',
+      }).success,
+    ).toBe(false));
   it('rejects mismatched listing declaration version and text', () =>
     expect(
       environmentSchema.safeParse({

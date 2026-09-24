@@ -233,7 +233,7 @@ describe('Phase 3B private listing media API', () => {
       const signed = await request(context.app)
         .post(`/api/v1/listings/${draft.id}/media/sign`)
         .set('Authorization', auth)
-        .set('Host', '192.168.1.25:3000')
+        .set('Host', 'dev-api.lan:3000')
         .send({
           fileName: 'room.png',
           mimeType: 'image/png',
@@ -243,7 +243,7 @@ describe('Phase 3B private listing media API', () => {
 
       expect(signed.status).toBe(200);
       expect(signed.body.data.upload.uploadUrl).toBe(
-        'http://192.168.1.25:3000/api/v1/media/local-upload',
+        'http://dev-api.lan:3000/api/v1/media/local-upload',
       );
       expect(signed.body.data.upload.uploadUrl).not.toMatch(/localhost|127\.0\.0\.1|cloudinary\.test/);
 
@@ -261,7 +261,7 @@ describe('Phase 3B private listing media API', () => {
       };
       const providerUpload = await request(context.app)
         .post('/api/v1/media/local-upload')
-        .set('Host', '192.168.1.25:3000')
+        .set('Host', 'dev-api.lan:3000')
         .field('api_key', upload.params.apiKey)
         .field('timestamp', String(upload.params.timestamp))
         .field('signature', upload.params.signature)
