@@ -19,6 +19,7 @@ Owner-Direct Rental Marketplace
 - Phase 3E implements admin review decisions for initial submissions in `manual_review`. Decisions are idempotent, optimistic-version checked, audited, and transactionally persisted with the listing state change.
 - Phase 3F implements live listing edits by preserving the approved live representation in `properties.draft` and storing at most one active embedded `pendingRevision` for material edits awaiting checks or review.
 - Phase 4 public discovery projects only approved `live` `properties.draft` data. Pending revisions remain private until approved and are never used for public search/detail/map results.
+- Phase 5 owner operations store freshness confirmation metadata on `properties.freshness`, operational listing statuses on `properties.status`, and PG/shared availability units in `units`.
 
 ## 2. Retention Policy Requiring Legal Review
 
@@ -294,7 +295,7 @@ Indexes:
 - `{ "location.addressNormalizedHash": 1 }`
 - Text `public_listing_text` over `draft.title`, `draft.description`, `draft.amenities`, `location.city`, `location.locality`, `location.state`, and `draft.location.publicLocationLabel`
 
-Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/state/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. Phase 4 public search/map/detail queries read only `status=live` records and the current approved `draft`; pending revisions, exact/private address fields, owner IDs, fingerprints, moderation notes, and internal evidence are not returned. `proposedFingerprint` and `previousFingerprint` are internal HMAC guard material: approval applies the proposed guard or removes the listing's stale old guard when another listing already owns the approved duplicate fingerprint, while cancellation/rejection/request-changes restore or retain the approved live guard. These fields are not returned in owner/admin/public DTOs or audit metadata.
+Phase 3A note: runtime stores owner draft input in `draft` and projects city/locality/state/approximate point to indexable fields. Exact/private address remains inside private owner/internal draft data and is not projected into public DTOs. Approximate geospatial support is present through `location.approximatePoint`; precise coordinates are not required for draft creation. Runtime schemas validate enums for category, publisher role, listing status, visibility, unit status, automated-check trigger/result, review target/decision, pending revision status, and listing audit action/status fields. Phase 3C media mutations use the internal `mediaMutationVersion` guard to create a transactional write conflict with publication; it is not exposed in owner/public DTOs. Phase 3E/3F queue indexes support active `manual_review` lookup, latest-check reason filtering through `latestAutomatedCheckRunId`, effective review-time cursor pagination, and pending revision category/time lookup. The effective review timestamp is `pendingRevision.submittedAt` for material-review revisions and listing `submittedAt` with fallback for initial submissions. Phase 3F stores only one authoritative embedded `pendingRevision` per property, uses the pending-revision indexes for material-edit review lookup and stale-decision protection, and keeps the previously approved live representation in `draft` until approval. Phase 4 public search/map/detail queries read only `status=live` records and the current approved `draft`; pending revisions, exact/private address fields, owner IDs, fingerprints, moderation notes, and internal evidence are not returned. Phase 5 owner operations update `status` and `freshness` with optimistic listing versions; stale suppression moves overdue live listings to `expired`, which removes them from public discovery without deleting owner data. Public DTOs may expose only bounded availability freshness fields. `proposedFingerprint` and `previousFingerprint` are internal HMAC guard material: approval applies the proposed guard or removes the listing's stale old guard when another listing already owns the approved duplicate fingerprint, while cancellation/rejection/request-changes restore or retain the approved live guard. These fields are not returned in owner/admin/public DTOs or audit metadata.
 
 ### 3.6 `publisherDeclarations`
 
@@ -434,7 +435,7 @@ Submission and listing-state audit history.
   _id: ObjectId,
   propertyId: ObjectId | string,
   actorId: ObjectId | string,
-  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed" | "moderation_decision_applied",
+  action: "draft_created" | "draft_autosaved" | "state_transition_requested" | "state_transition_rejected" | "state_transitioned" | "publisher_declaration_recorded" | "automated_check_completed" | "moderation_decision_applied" | "edit_revision_created" | "edit_revision_rejected" | "edit_revision_applied" | "edit_revision_cancelled" | "owner_operation_applied" | "inventory_unit_created" | "inventory_unit_updated" | "inventory_unit_deleted" | "stale_suppressed",
   fromStatus?: ListingState,
   toStatus?: ListingState,
   version: number,
@@ -447,7 +448,7 @@ Submission and listing-state audit history.
 
 Indexes: `{ propertyId: 1, createdAt: -1 }`, `{ actorId: 1, createdAt: -1 }`, `{ action: 1 }`
 
-`automated_check_completed`, `state_transition_rejected`, submission `state_transitioned`, Phase 3E `moderation_decision_applied`, and Phase 3F edit-revision audit records store applicable safe reason codes. Edit audit metadata stores only field paths/classifications plus bounded revision/check identifiers. Moderation audit metadata is bounded to safe fields such as decision ID, decision type, revision ID, and whether a note exists; unrestricted note text remains on the review decision record. Audit entries do not store raw phone numbers, email addresses, exact/private addresses, precise coordinates, fingerprint material, IP/device hashes, provider secrets, raw auth tokens, internal evidence blobs, or unrestricted user-entered text.
+`automated_check_completed`, `state_transition_rejected`, submission `state_transitioned`, Phase 3E `moderation_decision_applied`, Phase 3F edit-revision audit records, and Phase 5 owner-operation/inventory/freshness records store applicable safe reason codes. Edit audit metadata stores only field paths/classifications plus bounded revision/check identifiers. Owner-operation audit metadata is bounded to operation names and whether a reason was provided, not unrestricted owner notes. Moderation audit metadata is bounded to safe fields such as decision ID, decision type, revision ID, and whether a note exists; unrestricted note text remains on the review decision record. Audit entries do not store raw phone numbers, email addresses, exact/private addresses, precise coordinates, fingerprint material, IP/device hashes, provider secrets, raw auth tokens, internal evidence blobs, or unrestricted user-entered text.
 
 ### 3.8 `propertyVersions`
 
@@ -457,9 +458,30 @@ Indexes: `{ propertyId: 1, version: -1 }`, `{ createdAt: -1 }`
 
 ### 3.9 `units`
 
-Room/bed inventory for PG and shared listings.
+Room/bed inventory for PG and shared listings. Units are owned by the listing publisher and are not public address or document records.
 
-Indexes: `{ propertyId: 1, status: 1 }`, `{ propertyId: 1, roomType: 1 }`, `{ status: 1, availabilityDate: 1, bedAvailable: -1 }`
+```ts
+{
+  _id: ObjectId,
+  propertyId: ObjectId | string,
+  ownerId: ObjectId | string,
+  status: "draft" | "available" | "occupied" | "paused",
+  roomType?: string,
+  occupancy?: number,
+  totalBeds?: number,
+  availableBeds?: number,
+  rentOverrideRupees?: number,
+  genderPolicy?: "male" | "female" | "any" | "family" | "other",
+  availabilityDate?: string,
+  version: number,
+  createdAt: Date,
+  updatedAt: Date
+}
+```
+
+Indexes: `{ propertyId: 1, status: 1 }`, `{ propertyId: 1, roomType: 1 }`, `{ status: 1, availabilityDate: 1, availableBeds: -1 }`
+
+Phase 5 unit create/update/delete operations are owner-scoped, listing-scoped, and version checked. Units do not store ownership, identity, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document data.
 
 ### 3.10 `mediaAssets`
 

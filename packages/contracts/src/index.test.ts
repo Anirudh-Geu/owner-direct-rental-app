@@ -7,6 +7,8 @@ import {
   ListingDraftCreateRequestSchema,
   ListingDraftUpdateRequestSchema,
   OwnerListingDtoSchema,
+  OwnerInventoryUnitPatchRequestSchema,
+  OwnerDashboardResponseSchema,
   OwnerMediaDtoSchema,
   PublicListingDtoSchema,
   ReorderListingMediaRequestSchema,
@@ -25,6 +27,46 @@ describe('shared contracts', () => {
 
   it('rejects malformed errors', () => {
     expect(ApiErrorSchema.safeParse({ ok: false, error: { code: 'NOPE' } }).success).toBe(false);
+  });
+});
+
+describe('Phase 5 owner operations contracts', () => {
+  it('requires optimistic versions for inventory updates and keeps dashboard DTOs private', () => {
+    expect(OwnerInventoryUnitPatchRequestSchema.safeParse({ availableBeds: 2 }).success).toBe(
+      false,
+    );
+    expect(
+      OwnerInventoryUnitPatchRequestSchema.safeParse({ expectedVersion: 1, availableBeds: 2 })
+        .success,
+    ).toBe(true);
+
+    const parsed = OwnerDashboardResponseSchema.safeParse({
+      totals: { live: 1, paused: 0, occupied: 0, expired: 0, needsAttention: 0 },
+      metrics: {
+        activeListings: 1,
+        totalViews: 0,
+        totalFavorites: 0,
+        contactRequests: 0,
+        visitRequests: 0,
+      },
+      listings: [
+        {
+          id: 'listing-1',
+          ownerId: 'owner-1',
+          category: 'flat',
+          publisherRole: 'property_owner',
+          status: 'live',
+          draft: { title: 'Safe public title' },
+          missingRequiredFields: [],
+          version: 2,
+          freshness: { lastConfirmedAt: '2026-09-24T00:00:00.000Z' },
+          createdAt: '2026-09-23T00:00:00.000Z',
+          updatedAt: '2026-09-24T00:00:00.000Z',
+          addressLine1: 'private',
+        },
+      ],
+    });
+    expect(parsed.success).toBe(false);
   });
 });
 

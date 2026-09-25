@@ -41,6 +41,7 @@ import type {
   StoredReviewDecision,
   ListingSubmissionStoredResult,
   StoredListing,
+  StoredInventoryUnit,
   StoredPendingListingRevision,
 } from './repository.js';
 
@@ -60,6 +61,11 @@ interface PropertyDocument {
   pendingRevision?: PendingListingRevisionDocument;
   submittedAt?: Date;
   liveAt?: Date;
+  freshness?: {
+    lastConfirmedAt?: Date;
+    nextConfirmationDueAt?: Date;
+    staleSuppressedAt?: Date;
+  };
   location?: {
     approximatePoint?: { type: 'Point'; coordinates: [number, number] };
     city?: string;
@@ -119,8 +125,10 @@ interface UnitDocument {
   occupancy?: number;
   totalBeds?: number;
   availableBeds?: number;
+  rentOverrideRupees?: number;
+  genderPolicy?: 'male' | 'female' | 'any' | 'family' | 'other';
   version: number;
-  availabilityDate?: Date;
+  availabilityDate?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -254,7 +262,12 @@ interface ListingAuditEventDocument {
     | 'edit_revision_created'
     | 'edit_revision_rejected'
     | 'edit_revision_applied'
-    | 'edit_revision_cancelled';
+    | 'edit_revision_cancelled'
+    | 'owner_operation_applied'
+    | 'inventory_unit_created'
+    | 'inventory_unit_updated'
+    | 'inventory_unit_deleted'
+    | 'stale_suppressed';
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
@@ -309,6 +322,11 @@ const auditActions = [
   'edit_revision_rejected',
   'edit_revision_applied',
   'edit_revision_cancelled',
+  'owner_operation_applied',
+  'inventory_unit_created',
+  'inventory_unit_updated',
+  'inventory_unit_deleted',
+  'stale_suppressed',
 ] as const;
 
 const changedFieldSchema = new Schema(
@@ -368,6 +386,11 @@ const propertySchema = new Schema<PropertyDocument>(
     pendingRevision: pendingRevisionSchema,
     submittedAt: Date,
     liveAt: Date,
+    freshness: {
+      lastConfirmedAt: Date,
+      nextConfirmationDueAt: Date,
+      staleSuppressedAt: Date,
+    },
     location: {
       approximatePoint: pointSchema,
       city: String,
@@ -437,8 +460,10 @@ const unitSchema = new Schema<UnitDocument>(
     occupancy: Number,
     totalBeds: Number,
     availableBeds: Number,
+    rentOverrideRupees: Number,
+    genderPolicy: { type: String, enum: ['male', 'female', 'any', 'family', 'other'] },
     version: { type: Number, required: true, min: 1 },
-    availabilityDate: Date,
+    availabilityDate: String,
   },
   { timestamps: true, collection: 'units' },
 );
@@ -511,18 +536,17 @@ const listingEditIdempotencySchema = new Schema<ListingEditIdempotencyDocument>(
 listingEditIdempotencySchema.index({ key: 1 }, { unique: true });
 listingEditIdempotencySchema.index({ ownerId: 1, listingId: 1, updatedAt: -1 });
 
-const listingReviewDecisionIdempotencySchema =
-  new Schema<ListingReviewDecisionIdempotencyDocument>(
-    {
-      key: { type: String, required: true },
-      actorId: { type: String, required: true, index: true },
-      listingId: { type: String, required: true, index: true },
-      requestFingerprint: { type: String, required: true },
-      status: { type: String, enum: ['in_progress', 'stored'], required: true },
-      result: { type: Schema.Types.Mixed },
-    },
-    { timestamps: true, collection: 'listingReviewDecisionIdempotencyKeys' },
-  );
+const listingReviewDecisionIdempotencySchema = new Schema<ListingReviewDecisionIdempotencyDocument>(
+  {
+    key: { type: String, required: true },
+    actorId: { type: String, required: true, index: true },
+    listingId: { type: String, required: true, index: true },
+    requestFingerprint: { type: String, required: true },
+    status: { type: String, enum: ['in_progress', 'stored'], required: true },
+    result: { type: Schema.Types.Mixed },
+  },
+  { timestamps: true, collection: 'listingReviewDecisionIdempotencyKeys' },
+);
 listingReviewDecisionIdempotencySchema.index({ key: 1 }, { unique: true });
 listingReviewDecisionIdempotencySchema.index({ actorId: 1, listingId: 1, updatedAt: -1 });
 
@@ -538,20 +562,22 @@ const listingFingerprintGuardSchema = new Schema<ListingFingerprintGuardDocument
   { timestamps: true, collection: 'listingFingerprintGuards' },
 );
 listingFingerprintGuardSchema.index({ listingId: 1 }, { unique: true });
-listingFingerprintGuardSchema.index({
-  normalizedAddressHash: 1,
-  contentFingerprintHash: 1,
-  unitFingerprintHash: 1,
-}, { unique: true });
+listingFingerprintGuardSchema.index(
+  {
+    normalizedAddressHash: 1,
+    contentFingerprintHash: 1,
+    unitFingerprintHash: 1,
+  },
+  { unique: true },
+);
 
-const listingSubmissionAttemptLedgerSchema =
-  new Schema<ListingSubmissionAttemptLedgerDocument>(
-    {
-      ownerId: { type: String, required: true },
-      attempts: { type: [Date], default: [] },
-    },
-    { timestamps: true, collection: 'listingSubmissionAttemptLedgers' },
-  );
+const listingSubmissionAttemptLedgerSchema = new Schema<ListingSubmissionAttemptLedgerDocument>(
+  {
+    ownerId: { type: String, required: true },
+    attempts: { type: [Date], default: [] },
+  },
+  { timestamps: true, collection: 'listingSubmissionAttemptLedgers' },
+);
 listingSubmissionAttemptLedgerSchema.index({ ownerId: 1 }, { unique: true });
 listingSubmissionAttemptLedgerSchema.index({ attempts: 1 });
 
@@ -611,40 +637,31 @@ export const getListingModels = () => ({
     model<AutomatedCheckDocument>('AutomatedCheck', automatedCheckSchema),
   ListingSubmissionIdempotency:
     (mongoose.models.ListingSubmissionIdempotency as
-      | Model<ListingSubmissionIdempotencyDocument>
-      | undefined) ??
+      Model<ListingSubmissionIdempotencyDocument> | undefined) ??
     model<ListingSubmissionIdempotencyDocument>(
       'ListingSubmissionIdempotency',
       submissionIdempotencySchema,
     ),
   ListingEditIdempotency:
-    (mongoose.models.ListingEditIdempotency as
-      | Model<ListingEditIdempotencyDocument>
-      | undefined) ??
-    model<ListingEditIdempotencyDocument>(
-      'ListingEditIdempotency',
-      listingEditIdempotencySchema,
-    ),
+    (mongoose.models.ListingEditIdempotency as Model<ListingEditIdempotencyDocument> | undefined) ??
+    model<ListingEditIdempotencyDocument>('ListingEditIdempotency', listingEditIdempotencySchema),
   ListingReviewDecisionIdempotency:
     (mongoose.models.ListingReviewDecisionIdempotency as
-      | Model<ListingReviewDecisionIdempotencyDocument>
-      | undefined) ??
+      Model<ListingReviewDecisionIdempotencyDocument> | undefined) ??
     model<ListingReviewDecisionIdempotencyDocument>(
       'ListingReviewDecisionIdempotency',
       listingReviewDecisionIdempotencySchema,
     ),
   ListingFingerprintGuard:
     (mongoose.models.ListingFingerprintGuard as
-      | Model<ListingFingerprintGuardDocument>
-      | undefined) ??
+      Model<ListingFingerprintGuardDocument> | undefined) ??
     model<ListingFingerprintGuardDocument>(
       'ListingFingerprintGuard',
       listingFingerprintGuardSchema,
     ),
   ListingSubmissionAttemptLedger:
     (mongoose.models.ListingSubmissionAttemptLedger as
-      | Model<ListingSubmissionAttemptLedgerDocument>
-      | undefined) ??
+      Model<ListingSubmissionAttemptLedgerDocument> | undefined) ??
     model<ListingSubmissionAttemptLedgerDocument>(
       'ListingSubmissionAttemptLedger',
       listingSubmissionAttemptLedgerSchema,
@@ -809,6 +826,225 @@ export class MongooseListingRepository implements ListingRepository {
     return records.map(toStoredListing);
   }
 
+  async updateListingOperationalState(
+    input: Parameters<ListingRepository['updateListingOperationalState']>[0],
+  ) {
+    if (!Types.ObjectId.isValid(input.listingId)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const nextStatus = statusForOwnerOperation(input.operation);
+    const set: Record<string, unknown> = {
+      status: nextStatus,
+      updatedAt: input.now,
+    };
+    if (input.operation === 'renew' || input.operation === 'republish') {
+      set['freshness.lastConfirmedAt'] = input.now;
+      set['freshness.nextConfirmationDueAt'] = input.nextConfirmationDueAt;
+      set['freshness.staleSuppressedAt'] = undefined;
+      set.liveAt = input.now;
+      if (input.availabilityDate) set['draft.details.availabilityDate'] = input.availabilityDate;
+    }
+    const record = await this.models.Property.findOneAndUpdate(
+      {
+        _id: input.listingId,
+        ownerId: input.ownerId,
+        status: { $in: allowedOwnerOperationStatuses[input.operation] },
+        version: input.expectedVersion,
+      },
+      { $set: set, $inc: { version: 1 } },
+      { new: true, runValidators: true },
+    ).lean<PropertyDocument | null>();
+    if (!record) {
+      const current = await this.models.Property.findById(input.listingId)
+        .select({ ownerId: 1, status: 1, version: 1 })
+        .lean<Pick<PropertyDocument, 'ownerId' | 'status' | 'version'> | null>();
+      if (!current || current.ownerId !== input.ownerId) {
+        return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+      }
+      if (!allowedOwnerOperationStatuses[input.operation].includes(current.status as never)) {
+        return {
+          ok: false as const,
+          reason: 'invalid_state' as const,
+          currentStatus: current.status,
+        };
+      }
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+    await this.models.ListingAuditEvent.create({
+      propertyId: input.listingId,
+      actorId: input.ownerId,
+      action: 'owner_operation_applied',
+      fromStatus: record.status === nextStatus ? undefined : record.status,
+      toStatus: nextStatus,
+      version: record.version,
+      reasonCodes: [input.operation],
+      correlationId: input.correlationId,
+      safeMetadata: { operation: input.operation, reasonProvided: Boolean(input.reason) },
+      createdAt: input.now,
+    });
+    return { ok: true as const, listing: toStoredListing(record) };
+  }
+
+  async listInventoryUnits(ownerId: string, listingId: string) {
+    if (!Types.ObjectId.isValid(listingId)) return [];
+    const records = await this.models.Unit.find({ ownerId, propertyId: listingId })
+      .sort({ createdAt: 1, _id: 1 })
+      .lean<UnitDocument[]>();
+    return records.map(toStoredInventoryUnit);
+  }
+
+  async createInventoryUnit(input: Parameters<ListingRepository['createInventoryUnit']>[0]) {
+    if (!Types.ObjectId.isValid(input.listingId)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const listing = await this.models.Property.findById(input.listingId)
+      .select({ ownerId: 1, status: 1, version: 1 })
+      .lean<Pick<PropertyDocument, 'ownerId' | 'status' | 'version'> | null>();
+    if (!listing || listing.ownerId !== input.ownerId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    if (!['live', 'paused', 'occupied', 'expired'].includes(listing.status)) {
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: listing.status,
+      };
+    }
+    if (listing.version !== input.expectedListingVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: listing.version,
+      };
+    }
+    const record = await this.models.Unit.create({
+      propertyId: input.listingId,
+      ownerId: input.ownerId,
+      status: input.unit.status,
+      roomType: input.unit.roomType,
+      occupancy: input.unit.occupancy,
+      totalBeds: input.unit.totalBeds,
+      availableBeds: input.unit.availableBeds,
+      rentOverrideRupees: input.unit.rentOverrideRupees,
+      availabilityDate: input.unit.availabilityDate,
+      genderPolicy: input.unit.genderPolicy,
+      version: 1,
+    });
+    await this.models.ListingAuditEvent.create({
+      propertyId: input.listingId,
+      actorId: input.ownerId,
+      action: 'inventory_unit_created',
+      version: listing.version,
+      reasonCodes: [],
+    });
+    return { ok: true as const, unit: toStoredInventoryUnit(record.toObject()) };
+  }
+
+  async updateInventoryUnit(input: Parameters<ListingRepository['updateInventoryUnit']>[0]) {
+    if (!Types.ObjectId.isValid(input.unitId)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const { expectedVersion, ...patch } = input.patch;
+    const record = await this.models.Unit.findOneAndUpdate(
+      {
+        _id: input.unitId,
+        ownerId: input.ownerId,
+        propertyId: input.listingId,
+        version: expectedVersion,
+      },
+      {
+        $set: {
+          ...definedOnly(patch),
+        },
+        $inc: { version: 1 },
+      },
+      { new: true, runValidators: true },
+    ).lean<UnitDocument | null>();
+    if (!record) {
+      const current = await this.models.Unit.findById(input.unitId)
+        .select({ ownerId: 1, propertyId: 1, version: 1 })
+        .lean<Pick<UnitDocument, 'ownerId' | 'propertyId' | 'version'> | null>();
+      if (!current || current.ownerId !== input.ownerId || current.propertyId !== input.listingId) {
+        return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+      }
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+    await this.models.ListingAuditEvent.create({
+      propertyId: input.listingId,
+      actorId: input.ownerId,
+      action: 'inventory_unit_updated',
+      version: record.version,
+      reasonCodes: [],
+    });
+    return { ok: true as const, unit: toStoredInventoryUnit(record) };
+  }
+
+  async deleteInventoryUnit(input: Parameters<ListingRepository['deleteInventoryUnit']>[0]) {
+    if (!Types.ObjectId.isValid(input.unitId)) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const record = await this.models.Unit.findOneAndDelete({
+      _id: input.unitId,
+      ownerId: input.ownerId,
+      propertyId: input.listingId,
+    }).lean<UnitDocument | null>();
+    if (!record) return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    await this.models.ListingAuditEvent.create({
+      propertyId: input.listingId,
+      actorId: input.ownerId,
+      action: 'inventory_unit_deleted',
+      version: record.version,
+      reasonCodes: [],
+    });
+    return { ok: true as const };
+  }
+
+  async suppressStaleListings(input: Parameters<ListingRepository['suppressStaleListings']>[0]) {
+    const records = await this.models.Property.find({
+      status: 'live',
+      'freshness.nextConfirmationDueAt': { $lte: input.dueBefore },
+    })
+      .sort({ 'freshness.nextConfirmationDueAt': 1, _id: 1 })
+      .limit(input.limit)
+      .lean<PropertyDocument[]>();
+    const updated: StoredListing[] = [];
+    for (const record of records) {
+      const changed = await this.models.Property.findOneAndUpdate(
+        { _id: record._id, status: 'live', version: record.version },
+        {
+          $set: {
+            status: 'expired',
+            'freshness.staleSuppressedAt': input.now,
+            updatedAt: input.now,
+          },
+          $inc: { version: 1 },
+        },
+        { new: true, runValidators: true },
+      ).lean<PropertyDocument | null>();
+      if (!changed) continue;
+      await this.models.ListingAuditEvent.create({
+        propertyId: changed._id.toString(),
+        actorId: 'system',
+        action: 'stale_suppressed',
+        fromStatus: 'live',
+        toStatus: 'expired',
+        version: changed.version,
+        reasonCodes: ['availability_confirmation_due'],
+        createdAt: input.now,
+      });
+      updated.push(toStoredListing(changed));
+    }
+    return updated;
+  }
+
   async updateListingDraft(input: Parameters<ListingRepository['updateListingDraft']>[0]) {
     if (!Types.ObjectId.isValid(input.id)) {
       return { ok: false as const, reason: 'not_found_or_forbidden' as const };
@@ -949,11 +1185,8 @@ export class MongooseListingRepository implements ListingRepository {
         };
       } else if (
         input.expectedMediaOrderVersion !== undefined &&
-        (await this.currentMediaOrderVersionInSession(
-          input.listingId,
-          input.ownerId,
-          session,
-        )) !== input.expectedMediaOrderVersion
+        (await this.currentMediaOrderVersionInSession(input.listingId, input.ownerId, session)) !==
+          input.expectedMediaOrderVersion
       ) {
         stored = {
           ok: false,
@@ -1086,10 +1319,7 @@ export class MongooseListingRepository implements ListingRepository {
         } =
           preliminaryCheck.decision === 'changes_required'
             ? { exactFingerprintMatches: 0, recentSubmissionAttemptsLastHour: priorAttempts }
-            : await this.updateListingFingerprintForMaterialEdit(
-                proposedFingerprint,
-                session,
-              );
+            : await this.updateListingFingerprintForMaterialEdit(proposedFingerprint, session);
         const check =
           preliminaryCheck.decision === 'changes_required'
             ? preliminaryCheck
@@ -1391,11 +1621,7 @@ export class MongooseListingRepository implements ListingRepository {
 
         const now = this.faults.submissionNow?.() ?? input.declaration.acceptedAt;
         const declarationInput = { ...input.declaration, acceptedAt: now };
-        const priorAttempts = await this.recordSubmissionAttempt(
-          input.ownerId,
-          now,
-          session,
-        );
+        const priorAttempts = await this.recordSubmissionAttempt(input.ownerId, now, session);
         const readyMedia = await this.listReadyMediaForSubmission(
           input.listingId,
           input.ownerId,
@@ -1826,7 +2052,8 @@ export class MongooseListingRepository implements ListingRepository {
           ok: false,
           status: 409,
           code: 'STATE_CONFLICT',
-          message: 'Only listings or revisions awaiting manual review can receive moderation decisions',
+          message:
+            'Only listings or revisions awaiting manual review can receive moderation decisions',
           details: { currentStatus: current.status },
         };
       } else if (current.version !== input.expectedVersion) {
@@ -1941,9 +2168,7 @@ export class MongooseListingRepository implements ListingRepository {
                   decisionId: decision.id,
                   decision: input.decision,
                   notePresent: Boolean(input.note),
-                  ...(isMaterialEditReview
-                    ? { revisionId: current.pendingRevision!.id }
-                    : {}),
+                  ...(isMaterialEditReview ? { revisionId: current.pendingRevision!.id } : {}),
                 },
                 createdAt: now,
               },
@@ -1974,14 +2199,14 @@ export class MongooseListingRepository implements ListingRepository {
   private async snapshotForRecord(record: PropertyDocument): Promise<ListingReviewSnapshot> {
     const [declaration, latestCheck, decisions, auditEvents] = await Promise.all([
       record.declarationId && Types.ObjectId.isValid(record.declarationId)
-        ? this.models.PublisherDeclaration.findById(record.declarationId).lean<
-            PublisherDeclarationDocument | null
-          >()
+        ? this.models.PublisherDeclaration.findById(
+            record.declarationId,
+          ).lean<PublisherDeclarationDocument | null>()
         : Promise.resolve(null),
       record.latestAutomatedCheckRunId && Types.ObjectId.isValid(record.latestAutomatedCheckRunId)
-        ? this.models.AutomatedCheck.findById(record.latestAutomatedCheckRunId).lean<
-            AutomatedCheckDocument | null
-          >()
+        ? this.models.AutomatedCheck.findById(
+            record.latestAutomatedCheckRunId,
+          ).lean<AutomatedCheckDocument | null>()
         : Promise.resolve(null),
       this.models.ReviewDecision.find({ targetType: 'property', targetId: record._id.toString() })
         .sort({ createdAt: -1 })
@@ -2238,6 +2463,40 @@ export const toStoredListing = (record: PropertyDocument): StoredListing => ({
     : {}),
   ...(record.submittedAt ? { submittedAt: record.submittedAt } : {}),
   ...(record.liveAt ? { liveAt: record.liveAt } : {}),
+  ...(record.freshness
+    ? {
+        freshness: {
+          ...(record.freshness.lastConfirmedAt
+            ? { lastConfirmedAt: record.freshness.lastConfirmedAt }
+            : {}),
+          ...(record.freshness.nextConfirmationDueAt
+            ? { nextConfirmationDueAt: record.freshness.nextConfirmationDueAt }
+            : {}),
+          ...(record.freshness.staleSuppressedAt
+            ? { staleSuppressedAt: record.freshness.staleSuppressedAt }
+            : {}),
+        },
+      }
+    : {}),
+  createdAt: record.createdAt,
+  updatedAt: record.updatedAt,
+});
+
+const toStoredInventoryUnit = (record: UnitDocument): StoredInventoryUnit => ({
+  id: record._id.toString(),
+  listingId: record.propertyId,
+  ownerId: record.ownerId,
+  status: record.status,
+  ...(record.roomType ? { roomType: record.roomType } : {}),
+  ...(record.occupancy !== undefined ? { occupancy: record.occupancy } : {}),
+  ...(record.totalBeds !== undefined ? { totalBeds: record.totalBeds } : {}),
+  ...(record.availableBeds !== undefined ? { availableBeds: record.availableBeds } : {}),
+  ...(record.rentOverrideRupees !== undefined
+    ? { rentOverrideRupees: record.rentOverrideRupees }
+    : {}),
+  ...(record.availabilityDate ? { availabilityDate: record.availabilityDate } : {}),
+  ...(record.genderPolicy ? { genderPolicy: record.genderPolicy } : {}),
+  version: record.version,
   createdAt: record.createdAt,
   updatedAt: record.updatedAt,
 });
@@ -2329,6 +2588,21 @@ const statusForDecision = (decision: AdminListingReviewDecision): ListingState =
   if (decision === 'approve') return 'live';
   if (decision === 'request_changes') return 'changes_required';
   return 'rejected';
+};
+
+const allowedOwnerOperationStatuses = {
+  pause: ['live'],
+  renew: ['live', 'expired'],
+  mark_rented: ['live', 'paused', 'expired'],
+  republish: ['paused', 'occupied', 'expired'],
+} as const satisfies Record<string, readonly ListingState[]>;
+
+const statusForOwnerOperation = (
+  operation: Parameters<ListingRepository['updateListingOperationalState']>[0]['operation'],
+): ListingState => {
+  if (operation === 'pause') return 'paused';
+  if (operation === 'mark_rented') return 'occupied';
+  return 'live';
 };
 
 const editResult = (input: {
@@ -2504,8 +2778,18 @@ const publicCursorFilter = (
 ): FilterQuery<PropertyDocument> => {
   const id = new Types.ObjectId(cursor.id);
   return sort === 'oldest'
-    ? { $or: [{ updatedAt: { $gt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, _id: { $gt: id } }] }
-    : { $or: [{ updatedAt: { $lt: cursor.updatedAt } }, { updatedAt: cursor.updatedAt, _id: { $lt: id } }] };
+    ? {
+        $or: [
+          { updatedAt: { $gt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, _id: { $gt: id } },
+        ],
+      }
+    : {
+        $or: [
+          { updatedAt: { $lt: cursor.updatedAt } },
+          { updatedAt: cursor.updatedAt, _id: { $lt: id } },
+        ],
+      };
 };
 
 const relevanceCursorMatch = (
@@ -2556,19 +2840,21 @@ const nearMapPipeline = (
   ) {
     return [];
   }
-  return [{
-    $geoNear: {
-      near: {
-        type: 'Point',
-        coordinates: [input.longitude, input.latitude],
+  return [
+    {
+      $geoNear: {
+        near: {
+          type: 'Point',
+          coordinates: [input.longitude, input.latitude],
+        },
+        distanceField: 'distanceMeters',
+        spherical: true,
+        maxDistance: (input.radiusKm ?? 0) * 1000,
+        key: 'location.approximatePoint',
+        query,
       },
-      distanceField: 'distanceMeters',
-      spherical: true,
-      maxDistance: (input.radiusKm ?? 0) * 1000,
-      key: 'location.approximatePoint',
-      query,
     },
-  }];
+  ];
 };
 
 const reviewSubmittedAt = (listing: StoredListing) =>
@@ -2590,6 +2876,9 @@ const locationIndexFields = (draft: ListingDraftData): PropertyDocument['locatio
     ...(draft.location?.address?.state ? { state: draft.location.address.state } : {}),
   };
 };
+
+const definedOnly = <T extends Record<string, unknown>>(input: T) =>
+  Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 
 const toRequiredFieldSource = (
   listing: StoredListing,

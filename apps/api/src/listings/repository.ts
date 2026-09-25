@@ -7,6 +7,7 @@ import type {
   AutomatedListingCheckReasonCode,
   ListingEditChangedField,
   ListingEditClass,
+  InventoryUnitStatus,
   ListingEditSubmitResult,
   ListingPendingRevisionStatus,
   ListingCategory,
@@ -16,6 +17,8 @@ import type {
   ListingState,
   PublicListingQuery,
   PublicMapQuery,
+  OwnerInventoryUnitCreateRequest,
+  OwnerInventoryUnitPatchRequest,
   PublisherRole,
 } from '@rental/contracts';
 
@@ -54,6 +57,28 @@ export interface StoredListing {
   pendingRevision?: StoredPendingListingRevision;
   submittedAt?: Date;
   liveAt?: Date;
+  freshness?: {
+    lastConfirmedAt?: Date;
+    nextConfirmationDueAt?: Date;
+    staleSuppressedAt?: Date;
+  };
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoredInventoryUnit {
+  id: string;
+  listingId: string;
+  ownerId: string;
+  status: InventoryUnitStatus;
+  roomType?: string;
+  occupancy?: number;
+  totalBeds?: number;
+  availableBeds?: number;
+  rentOverrideRupees?: number;
+  availabilityDate?: string;
+  genderPolicy?: 'male' | 'female' | 'any' | 'family' | 'other';
+  version: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -114,7 +139,12 @@ export interface StoredListingAuditEvent {
     | 'edit_revision_created'
     | 'edit_revision_rejected'
     | 'edit_revision_applied'
-    | 'edit_revision_cancelled';
+    | 'edit_revision_cancelled'
+    | 'owner_operation_applied'
+    | 'inventory_unit_created'
+    | 'inventory_unit_updated'
+    | 'inventory_unit_deleted'
+    | 'stale_suppressed';
   fromStatus?: ListingState;
   toStatus?: ListingState;
   version: number;
@@ -186,9 +216,7 @@ export class InvalidPublicListingCursorError extends Error {
 export type ListingPatchData = Omit<ListingDraftUpdateRequest, 'version' | 'targetStatus'>;
 
 export type ListingDraftUpdateFailureReason =
-  | 'not_found_or_forbidden'
-  | 'invalid_state'
-  | 'version_conflict';
+  'not_found_or_forbidden' | 'invalid_state' | 'version_conflict';
 
 export type ListingDraftUpdateResult =
   | { ok: true; listing: StoredListing }
@@ -272,6 +300,51 @@ export interface ListingRepository {
   listPublicMapListings(input: PublicMapQuery): Promise<StoredListing[]>;
   findListingByCreateIdempotencyKey(ownerId: string, key: string): Promise<StoredListing | null>;
   listListingsForOwner(ownerId: string): Promise<StoredListing[]>;
+  updateListingOperationalState(input: {
+    ownerId: string;
+    listingId: string;
+    expectedVersion: number;
+    operation: 'pause' | 'renew' | 'mark_rented' | 'republish';
+    now: Date;
+    nextConfirmationDueAt: Date;
+    reason?: string;
+    availabilityDate?: string;
+    correlationId?: string;
+  }): Promise<ListingDraftUpdateResult>;
+  listInventoryUnits(ownerId: string, listingId: string): Promise<StoredInventoryUnit[]>;
+  createInventoryUnit(input: {
+    ownerId: string;
+    listingId: string;
+    expectedListingVersion: number;
+    unit: OwnerInventoryUnitCreateRequest;
+  }): Promise<
+    | { ok: true; unit: StoredInventoryUnit }
+    | {
+        ok: false;
+        reason: ListingDraftUpdateFailureReason;
+        currentVersion?: number;
+        currentStatus?: ListingState;
+      }
+  >;
+  updateInventoryUnit(input: {
+    ownerId: string;
+    listingId: string;
+    unitId: string;
+    patch: OwnerInventoryUnitPatchRequest;
+  }): Promise<
+    | { ok: true; unit: StoredInventoryUnit }
+    | { ok: false; reason: 'not_found_or_forbidden' | 'version_conflict'; currentVersion?: number }
+  >;
+  deleteInventoryUnit(input: {
+    ownerId: string;
+    listingId: string;
+    unitId: string;
+  }): Promise<{ ok: true } | { ok: false; reason: 'not_found_or_forbidden' }>;
+  suppressStaleListings(input: {
+    now: Date;
+    dueBefore: Date;
+    limit: number;
+  }): Promise<StoredListing[]>;
   updateListingDraft(input: {
     id: string;
     ownerId: string;

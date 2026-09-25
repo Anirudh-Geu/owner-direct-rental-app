@@ -3,6 +3,12 @@ import type { Environment } from '@rental/config';
 import {
   getMissingListingRequiredFields,
   type AutomatedListingCheckProvider,
+  type OwnerDashboardResponse,
+  type OwnerInventoryUnitCreateRequest,
+  type OwnerInventoryUnitDto,
+  type OwnerInventoryUnitPatchRequest,
+  type OwnerListingOperation,
+  type OwnerListingOperationRequest,
   type ListingEditSubmitRequest,
   type ListingDraftCreateRequest,
   type ListingDraftUpdateRequest,
@@ -17,16 +23,22 @@ import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
 import type { MediaRepository } from '../media/repository.js';
 import { DeterministicAutomatedListingCheckProvider } from './automatedChecks.js';
-import type { ListingDraftData, ListingRepository, StoredListing } from './repository.js';
+import type {
+  ListingDraftData,
+  ListingRepository,
+  StoredInventoryUnit,
+  StoredListing,
+} from './repository.js';
 import { classifyListingEdit } from './editClassification.js';
+
+const availabilityConfirmationWindowMs = 14 * 24 * 60 * 60 * 1000;
 
 export class ListingService {
   constructor(
     private readonly repository: ListingRepository,
     private readonly media: MediaRepository,
     private readonly env: Environment,
-    private readonly checkProvider: AutomatedListingCheckProvider =
-      new DeterministicAutomatedListingCheckProvider(),
+    private readonly checkProvider: AutomatedListingCheckProvider = new DeterministicAutomatedListingCheckProvider(),
   ) {}
 
   async createDraft(
@@ -58,6 +70,30 @@ export class ListingService {
   async listMine(user: AuthenticatedUser) {
     const listings = await this.repository.listListingsForOwner(user.id);
     return listings.map(toOwnerListingDto);
+  }
+
+  async getOwnerDashboard(user: AuthenticatedUser): Promise<OwnerDashboardResponse> {
+    const listings = await this.repository.listListingsForOwner(user.id);
+    const totals = {
+      live: listings.filter((listing) => listing.status === 'live').length,
+      paused: listings.filter((listing) => listing.status === 'paused').length,
+      occupied: listings.filter((listing) => listing.status === 'occupied').length,
+      expired: listings.filter((listing) => listing.status === 'expired').length,
+      needsAttention: listings.filter((listing) =>
+        ['changes_required', 'rejected', 'expired'].includes(listing.status),
+      ).length,
+    };
+    return {
+      totals,
+      metrics: {
+        activeListings: totals.live,
+        totalViews: 0,
+        totalFavorites: 0,
+        contactRequests: 0,
+        visitRequests: 0,
+      },
+      listings: listings.map(toOwnerListingDto),
+    };
   }
 
   async getOwned(user: AuthenticatedUser, listingId: string) {
@@ -262,6 +298,87 @@ export class ListingService {
     return toOwnerListingDto(result.listing);
   }
 
+  async applyOwnerOperation(
+    user: AuthenticatedUser,
+    listingId: string,
+    operation: OwnerListingOperation,
+    input: OwnerListingOperationRequest,
+    correlationId?: string,
+  ) {
+    const now = new Date();
+    const result = await this.repository.updateListingOperationalState({
+      ownerId: user.id,
+      listingId,
+      expectedVersion: input.expectedVersion,
+      operation,
+      now,
+      nextConfirmationDueAt: new Date(now.getTime() + availabilityConfirmationWindowMs),
+      ...(input.reason ? { reason: input.reason } : {}),
+      ...(input.availabilityDate ? { availabilityDate: input.availabilityDate } : {}),
+      ...(correlationId ? { correlationId } : {}),
+    });
+    if (!result.ok) throw updateFailureToError(result, input.expectedVersion);
+    return toOwnerListingDto(result.listing);
+  }
+
+  async listInventoryUnits(user: AuthenticatedUser, listingId: string) {
+    await this.getOwnedListing(user, listingId);
+    return (await this.repository.listInventoryUnits(user.id, listingId)).map(
+      toOwnerInventoryUnitDto,
+    );
+  }
+
+  async createInventoryUnit(
+    user: AuthenticatedUser,
+    listingId: string,
+    input: OwnerInventoryUnitCreateRequest,
+  ) {
+    const result = await this.repository.createInventoryUnit({
+      ownerId: user.id,
+      listingId,
+      expectedListingVersion: input.expectedListingVersion,
+      unit: input,
+    });
+    if (!result.ok) throw updateFailureToError(result, input.expectedListingVersion);
+    return toOwnerInventoryUnitDto(result.unit);
+  }
+
+  async updateInventoryUnit(
+    user: AuthenticatedUser,
+    listingId: string,
+    unitId: string,
+    input: OwnerInventoryUnitPatchRequest,
+  ) {
+    const result = await this.repository.updateInventoryUnit({
+      ownerId: user.id,
+      listingId,
+      unitId,
+      patch: input,
+    });
+    if (!result.ok) {
+      if (result.reason === 'version_conflict') {
+        throw new AppError(409, 'VERSION_CONFLICT', 'Inventory unit has changed', {
+          ...(result.currentVersion !== undefined
+            ? { expectedVersion: result.currentVersion }
+            : {}),
+          receivedVersion: input.expectedVersion,
+        });
+      }
+      throw new AppError(404, 'NOT_FOUND', 'Inventory unit was not found');
+    }
+    return toOwnerInventoryUnitDto(result.unit);
+  }
+
+  async deleteInventoryUnit(user: AuthenticatedUser, listingId: string, unitId: string) {
+    const result = await this.repository.deleteInventoryUnit({
+      ownerId: user.id,
+      listingId,
+      unitId,
+    });
+    if (!result.ok) throw new AppError(404, 'NOT_FOUND', 'Inventory unit was not found');
+    return { removed: true as const };
+  }
+
   private async getOwnedListing(user: AuthenticatedUser, listingId: string) {
     const listing = await this.repository.findListingById(listingId);
     if (!listing || listing.ownerId !== user.id) {
@@ -283,8 +400,39 @@ export const toOwnerListingDto = (listing: StoredListing): OwnerListingDto => ({
   ...(listing.pendingRevision
     ? { pendingRevision: toOwnerPendingRevisionDto(listing.pendingRevision) }
     : {}),
+  ...(listing.freshness
+    ? {
+        freshness: {
+          ...(listing.freshness.lastConfirmedAt
+            ? { lastConfirmedAt: listing.freshness.lastConfirmedAt.toISOString() }
+            : {}),
+          ...(listing.freshness.nextConfirmationDueAt
+            ? { nextConfirmationDueAt: listing.freshness.nextConfirmationDueAt.toISOString() }
+            : {}),
+          ...(listing.freshness.staleSuppressedAt
+            ? { staleSuppressedAt: listing.freshness.staleSuppressedAt.toISOString() }
+            : {}),
+        },
+      }
+    : {}),
   createdAt: listing.createdAt.toISOString(),
   updatedAt: listing.updatedAt.toISOString(),
+});
+
+export const toOwnerInventoryUnitDto = (unit: StoredInventoryUnit): OwnerInventoryUnitDto => ({
+  id: unit.id,
+  listingId: unit.listingId,
+  status: unit.status,
+  ...(unit.roomType ? { roomType: unit.roomType } : {}),
+  ...(unit.occupancy !== undefined ? { occupancy: unit.occupancy } : {}),
+  ...(unit.totalBeds !== undefined ? { totalBeds: unit.totalBeds } : {}),
+  ...(unit.availableBeds !== undefined ? { availableBeds: unit.availableBeds } : {}),
+  ...(unit.rentOverrideRupees !== undefined ? { rentOverrideRupees: unit.rentOverrideRupees } : {}),
+  ...(unit.availabilityDate ? { availabilityDate: unit.availabilityDate } : {}),
+  ...(unit.genderPolicy ? { genderPolicy: unit.genderPolicy } : {}),
+  version: unit.version,
+  createdAt: unit.createdAt.toISOString(),
+  updatedAt: unit.updatedAt.toISOString(),
 });
 
 export const toOwnerPendingRevisionDto = (

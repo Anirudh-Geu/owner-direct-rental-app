@@ -85,20 +85,20 @@ Self-service role switching is limited to seeker, owner, and PG manager. Moderat
 
 Phase 4 implements public discovery under `/api/v1` from the authoritative approved live listing representation only. Pending material revisions are never used for public results until approved.
 
-| Method | Path                         | Auth   | Request | Response |
-| ------ | ---------------------------- | ------ | ------- | -------- |
-| GET    | `/listings/discover`         | Public | query filters, `sort`, `limit`, `cursor` | `{ results: PublicListingDto[], appliedFilters, nextCursor? }` |
+| Method | Path                         | Auth   | Request                                            | Response                                                       |
+| ------ | ---------------------------- | ------ | -------------------------------------------------- | -------------------------------------------------------------- |
+| GET    | `/listings/discover`         | Public | query filters, `sort`, `limit`, `cursor`           | `{ results: PublicListingDto[], appliedFilters, nextCursor? }` |
 | GET    | `/listings/search`           | Public | query filters, text `q`, `sort`, `limit`, `cursor` | `{ results: PublicListingDto[], appliedFilters, nextCursor? }` |
-| GET    | `/listings/:id/public`       | Public | listing ID | `{ listing: PublicListingDto & { media: PublicMediaDto[] } }` |
-| GET    | `/listings/:id/public/media` | Public | listing ID | `{ results: PublicMediaDto[], coverPhoto? }` |
-| GET    | `/listings/map`              | Public | filters plus bounding box or nearby radius | `{ results: PublicMapPointDto[], appliedFilters }` |
-| POST   | `/me/favorites/:listingId`   | Seeker | none | `{ favorite: FavoriteListingDto }` |
-| DELETE | `/me/favorites/:listingId`   | Seeker | none | `{ removed: true }` |
-| GET    | `/me/favorites`              | Seeker | `limit`, `cursor` | `{ results: FavoriteListingDto[], nextCursor? }` |
-| POST   | `/me/saved-searches`         | Seeker | `{ name, filters }` | `{ savedSearch: SavedSearchDto }` |
-| GET    | `/me/saved-searches`         | Seeker | none | `{ results: SavedSearchDto[], limit }` |
-| PATCH  | `/me/saved-searches/:id`     | Seeker | `{ expectedVersion, name?, filters? }` | `{ savedSearch: SavedSearchDto }` |
-| DELETE | `/me/saved-searches/:id`     | Seeker | none | `{ removed: true }` |
+| GET    | `/listings/:id/public`       | Public | listing ID                                         | `{ listing: PublicListingDto & { media: PublicMediaDto[] } }`  |
+| GET    | `/listings/:id/public/media` | Public | listing ID                                         | `{ results: PublicMediaDto[], coverPhoto? }`                   |
+| GET    | `/listings/map`              | Public | filters plus bounding box or nearby radius         | `{ results: PublicMapPointDto[], appliedFilters }`             |
+| POST   | `/me/favorites/:listingId`   | Seeker | none                                               | `{ favorite: FavoriteListingDto }`                             |
+| DELETE | `/me/favorites/:listingId`   | Seeker | none                                               | `{ removed: true }`                                            |
+| GET    | `/me/favorites`              | Seeker | `limit`, `cursor`                                  | `{ results: FavoriteListingDto[], nextCursor? }`               |
+| POST   | `/me/saved-searches`         | Seeker | `{ name, filters }`                                | `{ savedSearch: SavedSearchDto }`                              |
+| GET    | `/me/saved-searches`         | Seeker | none                                               | `{ results: SavedSearchDto[], limit }`                         |
+| PATCH  | `/me/saved-searches/:id`     | Seeker | `{ expectedVersion, name?, filters? }`             | `{ savedSearch: SavedSearchDto }`                              |
+| DELETE | `/me/saved-searches/:id`     | Seeker | none                                               | `{ removed: true }`                                            |
 
 Public filters: `city`, `locality`, `state`, `category`, `minRent`, `maxRent`, `amenities`, `furnishing`, `tenantPreference`, `availableOnOrBefore`, `bhk`, `minAvailableBeds`, `roomAvailable`, `bedAvailable`, `unitAvailable`, `publisherType`, `zeroBrokerageOnly`, and text `q` for search/discover. Text search accepts bounded plain text only and is not executed as a user-controlled regular expression. `sort` is `newest`, `oldest`, or `relevance`; `/listings/search` defaults to relevance when `q` is supplied.
 
@@ -166,9 +166,9 @@ Cloudinary delivery URLs use image transformations for thumbnail/display sizes w
 
 Implemented under `/api/v1` for authenticated users whose active role is `owner` or `pg_manager`.
 
-| Method | Path                    | Auth                                  | Request                                                                                                    | Response                                  |
-| ------ | ----------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| POST   | `/listings/:id/submit`  | Owning owner/PG manager, age declared | `Idempotency-Key` header plus `{ version, declarationAccepted: true, declarationTextVersion, termsAccepted: true }` | `{ submission: ListingSubmissionResult }` |
+| Method | Path                   | Auth                                  | Request                                                                                                             | Response                                  |
+| ------ | ---------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| POST   | `/listings/:id/submit` | Owning owner/PG manager, age declared | `Idempotency-Key` header plus `{ version, declarationAccepted: true, declarationTextVersion, termsAccepted: true }` | `{ submission: ListingSubmissionResult }` |
 
 Submission additionally requires a phone-verified authenticated session, active owner/PG-manager role, listing ownership, private `draft` state, optimistic listing `version`, current bound `LISTING_DECLARATION_VERSION`/`LISTING_DECLARATION_TEXT`, current terms acceptance, complete backend-required fields for the category, zero-brokerage claim, and required ready guided listing photos.
 
@@ -212,11 +212,11 @@ Phase 3D deliberately continues the low-friction posting decision. It does not a
 
 Implemented under `/api/v1` for authenticated users with operational `moderator` or `administrator` roles. These routes are private admin APIs and do not expose public discovery/search or owner operations.
 
-| Method | Path                                  | Auth                | Request                                                                                                                                 | Response                                      |
-| ------ | ------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| GET    | `/admin/listing-reviews`              | Moderator/admin     | Query: `status=pending`, optional `category`, optional automated `reasonCode`, `order=oldest|newest`, `limit`, `cursor`                 | `{ results: AdminListingReviewQueueItem[], nextCursor? }` |
-| GET    | `/admin/listing-reviews/:id`          | Moderator/admin     | none                                                                                                                                    | `{ review: AdminListingReviewDetail }`        |
-| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin     | `Idempotency-Key` header plus `{ decision, reasonCode, note?, expectedVersion }`                                                        | `{ decision: AdminReviewDecisionRecord, listing: AdminReviewDecisionListingDto }` |
+| Method | Path                                   | Auth            | Request                                                                                      | Response                                                                          |
+| ------ | -------------------------------------- | --------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| GET    | `/admin/listing-reviews`               | Moderator/admin | Query: `status=pending`, optional `category`, optional automated `reasonCode`, `order=oldest | newest`, `limit`, `cursor`                                                        | `{ results: AdminListingReviewQueueItem[], nextCursor? }` |
+| GET    | `/admin/listing-reviews/:id`           | Moderator/admin | none                                                                                         | `{ review: AdminListingReviewDetail }`                                            |
+| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin | `Idempotency-Key` header plus `{ decision, reasonCode, note?, expectedVersion }`             | `{ decision: AdminReviewDecisionRecord, listing: AdminReviewDecisionListingDto }` |
 
 The active review queue returns initial submissions whose authoritative listing state is `manual_review` and Phase 3F live listings whose active pending revision is `manual_review`. It supports cursor pagination with stable oldest/newest ordering and may be filtered by listing category or safe automated-check reason code. The authoritative queue timestamp is `pendingRevision.submittedAt` for material-edit reviews and listing `submittedAt` with the existing safe fallback for initial submissions; cursor filtering, oldest/newest sorting, limit+1 pagination, and next-cursor generation all use that same effective timestamp with deterministic `_id` tie-breaking. Category filtering uses `pendingRevision.category` for material reviews and listing `category` for initial reviews. The reason filter matches only when the listing's authoritative `latestAutomatedCheckRunId` points to a check containing that reason; old check runs do not qualify the listing. Mongo applies the reason filter with an aggregation over the indexed review queue, stable effective-time sort/cursor match, conversion of each candidate listing's latest check ID to `ObjectId`, and a bounded `$lookup` to that single latest check. It does not load a global set of automated-check IDs into application memory. Malformed, invalid-date, invalid-ID, or structurally invalid cursors return `400 VALIDATION_FAILED` instead of restarting pagination. Queue DTOs include listing ID, review category/title, public location label/city/locality only, current version, timestamps, publisher role/phone-verification summary, safe check reason codes/messages, and guided-photo counts/cover thumbnail.
 
@@ -240,20 +240,20 @@ Phase 3E deliberately does not implement owner listing operations, public discov
 
 Implemented under `/api/v1` for authenticated owners or PG managers with active publisher role and listing ownership. Mutating routes require age declaration; edit submission also requires `Idempotency-Key`.
 
-| Method | Path                                      | Auth              | Request                                                                                               | Response |
-| ------ | ----------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- | -------- |
-| GET    | `/listings/:id/edit-state`                | Owner/PG manager  | none                                                                                                  | `{ listing: OwnerListingDto, mediaOrderVersion }` |
-| POST   | `/listings/:id/edit`                      | Owner/PG manager  | `Idempotency-Key` plus `{ expectedVersion, expectedMediaOrderVersion?, category?, patch }`             | `{ edit: ListingEditSubmitResult }` |
-| GET    | `/listings/:id/revisions/pending`         | Owner/PG manager  | none                                                                                                  | `{ pendingRevision: OwnerPendingListingRevisionDto | null }` |
-| POST   | `/listings/:id/revisions/pending/cancel`  | Owner/PG manager  | `{ expectedVersion }`                                                                                 | `{ listing: OwnerListingDto }` |
+| Method | Path                                     | Auth             | Request                                                                                    | Response                                           |
+| ------ | ---------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| GET    | `/listings/:id/edit-state`               | Owner/PG manager | none                                                                                       | `{ listing: OwnerListingDto, mediaOrderVersion }`  |
+| POST   | `/listings/:id/edit`                     | Owner/PG manager | `Idempotency-Key` plus `{ expectedVersion, expectedMediaOrderVersion?, category?, patch }` | `{ edit: ListingEditSubmitResult }`                |
+| GET    | `/listings/:id/revisions/pending`        | Owner/PG manager | none                                                                                       | `{ pendingRevision: OwnerPendingListingRevisionDto | null }` |
+| POST   | `/listings/:id/revisions/pending/cancel` | Owner/PG manager | `{ expectedVersion }`                                                                      | `{ listing: OwnerListingDto }`                     |
 
 The authoritative edit classifier is backend-only. Classification is:
 
-| Class | Fields |
-| --- | --- |
-| Harmless operational/availability | `details.availabilityDate`, `details.availableBeds`, `details.bedAvailable`, `details.roomAvailable`, `details.unitAvailable`, `units.*.availableBeds`, `units.*.availabilityDate`, `units.*.status` |
-| Material | `category`, `title`, `description`, public and private `location.*`, `cost.*`, `amenities`, all non-harmless `details.*`, `policies.*`, all non-harmless `units.*`, `zeroBrokerageClaimed` when it remains `true`, and guided-photo/media changes |
-| Prohibited/unsupported | `zeroBrokerageClaimed` changed away from `true`; owner/manager/actor/status/version/trust/provider/fingerprint/review/audit fields; ownership-document, identity-document, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document fields; guided-photo/media changes on live listings in Phase 3F |
+| Class                             | Fields                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harmless operational/availability | `details.availabilityDate`, `details.availableBeds`, `details.bedAvailable`, `details.roomAvailable`, `details.unitAvailable`, `units.*.availableBeds`, `units.*.availabilityDate`, `units.*.status`                                                                                                                        |
+| Material                          | `category`, `title`, `description`, public and private `location.*`, `cost.*`, `amenities`, all non-harmless `details.*`, `policies.*`, all non-harmless `units.*`, `zeroBrokerageClaimed` when it remains `true`, and guided-photo/media changes                                                                           |
+| Prohibited/unsupported            | `zeroBrokerageClaimed` changed away from `true`; owner/manager/actor/status/version/trust/provider/fingerprint/review/audit fields; ownership-document, identity-document, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document fields; guided-photo/media changes on live listings in Phase 3F |
 
 Supported Phase 3F transitions are:
 
@@ -268,27 +268,58 @@ Edit submission reuses Phase 3C deterministic required-field, guided-photo, dupl
 
 Media coordination remains conservative in Phase 3F: Phase 3B create/delete/reorder routes remain draft-only, so guided-photo changes on live listings are material but unsupported. `POST /listings/:id/edit` may include `expectedMediaOrderVersion`; stale media snapshots return `VERSION_CONFLICT`.
 
-### 5.7 Future Phase 3+ Listing, Units, and Media API
+### 5.7 Phase 5 Owner Operations and Inventory API
 
-The following contracts remain planned for later Phase 3 work and are not implemented by Phase 3A, Phase 3B, Phase 3C, Phase 3D, Phase 3E, or Phase 3F:
+Implemented under `/api/v1` for authenticated owners or PG managers with active publisher role and listing ownership. Mutating routes require age declaration and optimistic versions.
 
-| Method | Path                                           | Auth                   | Request                                                                                                     | Response                                    |
-| ------ | ---------------------------------------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| POST   | `/properties`                                  | Owner/PG manager       | initial listing draft                                                                                       | `{ property: OwnerPropertyDto }`            |
-| GET    | `/owner/properties`                            | Owner/PG manager       | status/cursor                                                                                               | `{ results, nextCursor }`                   |
-| GET    | `/properties/:id/owner`                        | Owner/PG manager       | none                                                                                                        | `{ property: OwnerPropertyDto }`            |
-| PATCH  | `/properties/:id`                              | Owner/PG manager       | draft/edit patch plus `version`                                                                             | `{ property, reviewRequired }`              |
-| DELETE | `/properties/:id`                              | Owner/admin            | confirmation                                                                                                | `{ removed: true }`                         |
-| GET    | `/properties/:id/automated-checks/latest`      | Owner/PG manager/admin | none                                                                                                        | `{ automatedCheck }`                        |
-| POST   | `/admin/properties/:id/automated-checks/retry` | Moderator/admin        | `{ reason }`                                                                                                | `{ automatedCheck, property }`              |
-| POST   | `/properties/:id/pause`                        | Owner/PG manager       | reason                                                                                                      | `{ property }`                              |
-| POST   | `/properties/:id/renew`                        | Owner/PG manager       | availability confirmation                                                                                   | `{ property }`                              |
-| POST   | `/properties/:id/mark-rented`                  | Owner/PG manager       | outcome and date                                                                                            | `{ property }`                              |
-| POST   | `/properties/:id/republish`                    | Owner/PG manager       | version                                                                                                     | `{ property }`                              |
-| POST   | `/properties/:id/units`                        | Owner/PG manager       | unit payload                                                                                                | `{ unit }`                                  |
-| PATCH  | `/properties/:id/units/:unitId`                | Owner/PG manager       | unit patch plus version                                                                                     | `{ unit }`                                  |
-| DELETE | `/properties/:id/units/:unitId`                | Owner/PG manager       | none                                                                                                        | `{ removed: true }`                         |
-| POST   | `/media/:id/report`                            | User                   | report category/details                                                                                     | `{ report }`                                |
+| Method | Path                          | Auth             | Request                                                                                                                                        | Response                               |
+| ------ | ----------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| GET    | `/listings/owner-dashboard`   | Owner/PG manager | none                                                                                                                                           | `{ totals, metrics, listings }`        |
+| POST   | `/listings/:id/pause`         | Owner/PG manager | `{ expectedVersion, reason? }`                                                                                                                 | `{ listing: OwnerListingDto }`         |
+| POST   | `/listings/:id/renew`         | Owner/PG manager | `{ expectedVersion, availabilityDate?, reason? }`                                                                                              | `{ listing: OwnerListingDto }`         |
+| POST   | `/listings/:id/mark-rented`   | Owner/PG manager | `{ expectedVersion, reason? }`                                                                                                                 | `{ listing: OwnerListingDto }`         |
+| POST   | `/listings/:id/republish`     | Owner/PG manager | `{ expectedVersion, availabilityDate?, reason? }`                                                                                              | `{ listing: OwnerListingDto }`         |
+| GET    | `/listings/:id/units`         | Owner/PG manager | none                                                                                                                                           | `{ results: OwnerInventoryUnitDto[] }` |
+| POST   | `/listings/:id/units`         | Owner/PG manager | `{ expectedListingVersion, status, roomType?, occupancy?, totalBeds?, availableBeds?, rentOverrideRupees?, availabilityDate?, genderPolicy? }` | `{ unit: OwnerInventoryUnitDto }`      |
+| PATCH  | `/listings/:id/units/:unitId` | Owner/PG manager | `{ expectedVersion, status?, roomType?, occupancy?, totalBeds?, availableBeds?, rentOverrideRupees?, availabilityDate?, genderPolicy? }`       | `{ unit: OwnerInventoryUnitDto }`      |
+| DELETE | `/listings/:id/units/:unitId` | Owner/PG manager | none                                                                                                                                           | `{ removed: true }`                    |
+
+Supported owner operation source states are:
+
+- `pause`: `live -> paused`
+- `renew`: `live -> live` or `expired -> live`
+- `mark_rented`: `live|paused|expired -> occupied`
+- `republish`: `paused|occupied|expired -> live`
+
+`renew` and `republish` record `freshness.lastConfirmedAt`, set the next confirmation due date, and may update the public availability date. `pause`, `occupied`, and `expired` listings are excluded from Phase 4 public search/detail/map/favorites visibility because public discovery remains `status=live` only.
+
+Inventory units are owner-scoped and listing-scoped. Cross-owner access returns `404 NOT_FOUND`; stale listing or unit versions return `VERSION_CONFLICT`; unsupported listing states return `STATE_CONFLICT`. Inventory unit fields are operational availability data only and do not accept ownership, identity, property-control, Aadhaar, registry, bill, tax, lease, or authorization-document fields.
+
+The Phase 5 worker-facing stale suppression job expires live listings whose `freshness.nextConfirmationDueAt` is due, writes an audit event, and preserves prior owner data privately. Public listing DTOs may expose only `availabilityLastConfirmedAt` and `freshnessStatus` (`fresh`, `confirmation_due`, or `stale_suppressed`) and must continue excluding exact/private address, owner IDs, provider IDs/public IDs, fingerprints, moderation notes, and pending revisions.
+
+Owner dashboard `metrics` is a leads shell in Phase 5. It exposes zero/default counters until Phase 6 contact/chat/visit records exist; no fake leads or mock production interactions are generated.
+
+### 5.8 Future Phase 3+ Listing, Units, and Media API
+
+The following legacy/planned contracts remain planned or superseded by current `/listings/*` routes and are not implemented by Phase 3A through Phase 5:
+
+| Method | Path                                           | Auth                   | Request                         | Response                         |
+| ------ | ---------------------------------------------- | ---------------------- | ------------------------------- | -------------------------------- |
+| POST   | `/properties`                                  | Owner/PG manager       | initial listing draft           | `{ property: OwnerPropertyDto }` |
+| GET    | `/owner/properties`                            | Owner/PG manager       | status/cursor                   | `{ results, nextCursor }`        |
+| GET    | `/properties/:id/owner`                        | Owner/PG manager       | none                            | `{ property: OwnerPropertyDto }` |
+| PATCH  | `/properties/:id`                              | Owner/PG manager       | draft/edit patch plus `version` | `{ property, reviewRequired }`   |
+| DELETE | `/properties/:id`                              | Owner/admin            | confirmation                    | `{ removed: true }`              |
+| GET    | `/properties/:id/automated-checks/latest`      | Owner/PG manager/admin | none                            | `{ automatedCheck }`             |
+| POST   | `/admin/properties/:id/automated-checks/retry` | Moderator/admin        | `{ reason }`                    | `{ automatedCheck, property }`   |
+| POST   | `/properties/:id/pause`                        | Owner/PG manager       | reason                          | `{ property }`                   |
+| POST   | `/properties/:id/renew`                        | Owner/PG manager       | availability confirmation       | `{ property }`                   |
+| POST   | `/properties/:id/mark-rented`                  | Owner/PG manager       | outcome and date                | `{ property }`                   |
+| POST   | `/properties/:id/republish`                    | Owner/PG manager       | version                         | `{ property }`                   |
+| POST   | `/properties/:id/units`                        | Owner/PG manager       | unit payload                    | `{ unit }`                       |
+| PATCH  | `/properties/:id/units/:unitId`                | Owner/PG manager       | unit patch plus version         | `{ unit }`                       |
+| DELETE | `/properties/:id/units/:unitId`                | Owner/PG manager       | none                            | `{ removed: true }`              |
+| POST   | `/media/:id/report`                            | User                   | report category/details         | `{ report }`                     |
 
 Public listing media contracts shall reject video upload in the first public release. The schema and media provider may remain video-ready for future releases, but no public mobile screen or endpoint flow should expose listing video.
 
@@ -347,37 +378,37 @@ Report categories are: `broker_pretending_owner`, `brokerage_demanded`, `fake_li
 
 ## 8. Admin APIs
 
-| Method | Path                                 | Auth                    | Request                               | Response                                   |
-| ------ | ------------------------------------ | ----------------------- | ------------------------------------- | ------------------------------------------ |
-| GET    | `/admin/overview`                    | Admin/moderator         | city/date filters                     | dashboard metrics                          |
-| GET    | `/admin/listing-reviews`             | Admin/moderator         | status/category/reason/order/cursor   | Phase 3E/3F listing or material-edit queue |
-| GET    | `/admin/listing-reviews/:id`         | Admin/moderator         | none                                  | Phase 3E/3F review detail                  |
-| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin       | idempotent decision, reason, note     | Phase 3E/3F review decision and listing    |
-| GET    | `/admin/users`                       | Admin                   | filters/cursor                        | users                                      |
-| GET    | `/admin/users/:id`                   | Admin/moderator limited | none                                  | admin user DTO                             |
-| PATCH  | `/admin/users/:id/status`            | Admin                   | status/reason                         | user                                       |
-| PATCH  | `/admin/users/:id/roles`             | Admin                   | roles/reason                          | user                                       |
-| GET    | `/admin/reports`                     | Moderator/admin         | filters/cursor                        | reports                                    |
-| PATCH  | `/admin/reports/:id`                 | Moderator/admin         | assignment/status/decision            | report                                     |
-| GET    | `/admin/conversations/:id`           | Moderator/admin         | report-linked only by default         | minimum necessary message context          |
-| GET    | `/admin/locations`                   | Admin                   | filters                               | locations                                  |
-| POST   | `/admin/locations`                   | Admin                   | location payload                      | location                                   |
-| PATCH  | `/admin/locations/:id`               | Admin                   | patch                                 | location                                   |
-| GET    | `/admin/notifications/templates`     | Admin                   | none                                  | templates                                  |
-| PATCH  | `/admin/notifications/templates/:id` | Admin                   | localized template patch              | template                                   |
-| GET    | `/admin/public-form-submissions`     | Admin/support           | filters/cursor                        | owner onboarding and wait-list submissions |
-| PATCH  | `/admin/public-form-submissions/:id` | Admin/support           | status/assignment patch               | submission                                 |
-| GET    | `/admin/support/tickets`             | Support/admin           | filters/cursor                        | tickets                                    |
-| PATCH  | `/admin/support/tickets/:id`         | Support/admin           | status/assignment/notes               | ticket                                     |
-| GET    | `/admin/feature-flags`               | Admin                   | none                                  | flags                                      |
-| PATCH  | `/admin/feature-flags/:key`          | Admin                   | flag config                           | flag                                       |
-| GET    | `/admin/audit`                       | Admin                   | filters/cursor                        | audit entries                              |
-| GET    | `/admin/data-requests`               | Admin/privacy           | filters/cursor                        | data requests                              |
-| PATCH  | `/admin/data-requests/:id`           | Admin/privacy           | status/result                         | data request                               |
-| GET    | `/admin/provider-budgets`            | Admin                   | environment/provider filters          | provider budget status                     |
-| PATCH  | `/admin/provider-budgets/:id`        | Admin                   | budget, thresholds, emergency ceiling | provider budget                            |
-| GET    | `/admin/required-field-matrices`     | Admin                   | category/status filters               | required-field matrices                    |
-| PATCH  | `/admin/required-field-matrices/:id` | Admin                   | backend validation matrix             | required-field matrix                      |
+| Method | Path                                   | Auth                    | Request                               | Response                                   |
+| ------ | -------------------------------------- | ----------------------- | ------------------------------------- | ------------------------------------------ |
+| GET    | `/admin/overview`                      | Admin/moderator         | city/date filters                     | dashboard metrics                          |
+| GET    | `/admin/listing-reviews`               | Admin/moderator         | status/category/reason/order/cursor   | Phase 3E/3F listing or material-edit queue |
+| GET    | `/admin/listing-reviews/:id`           | Admin/moderator         | none                                  | Phase 3E/3F review detail                  |
+| POST   | `/admin/listing-reviews/:id/decisions` | Moderator/admin         | idempotent decision, reason, note     | Phase 3E/3F review decision and listing    |
+| GET    | `/admin/users`                         | Admin                   | filters/cursor                        | users                                      |
+| GET    | `/admin/users/:id`                     | Admin/moderator limited | none                                  | admin user DTO                             |
+| PATCH  | `/admin/users/:id/status`              | Admin                   | status/reason                         | user                                       |
+| PATCH  | `/admin/users/:id/roles`               | Admin                   | roles/reason                          | user                                       |
+| GET    | `/admin/reports`                       | Moderator/admin         | filters/cursor                        | reports                                    |
+| PATCH  | `/admin/reports/:id`                   | Moderator/admin         | assignment/status/decision            | report                                     |
+| GET    | `/admin/conversations/:id`             | Moderator/admin         | report-linked only by default         | minimum necessary message context          |
+| GET    | `/admin/locations`                     | Admin                   | filters                               | locations                                  |
+| POST   | `/admin/locations`                     | Admin                   | location payload                      | location                                   |
+| PATCH  | `/admin/locations/:id`                 | Admin                   | patch                                 | location                                   |
+| GET    | `/admin/notifications/templates`       | Admin                   | none                                  | templates                                  |
+| PATCH  | `/admin/notifications/templates/:id`   | Admin                   | localized template patch              | template                                   |
+| GET    | `/admin/public-form-submissions`       | Admin/support           | filters/cursor                        | owner onboarding and wait-list submissions |
+| PATCH  | `/admin/public-form-submissions/:id`   | Admin/support           | status/assignment patch               | submission                                 |
+| GET    | `/admin/support/tickets`               | Support/admin           | filters/cursor                        | tickets                                    |
+| PATCH  | `/admin/support/tickets/:id`           | Support/admin           | status/assignment/notes               | ticket                                     |
+| GET    | `/admin/feature-flags`                 | Admin                   | none                                  | flags                                      |
+| PATCH  | `/admin/feature-flags/:key`            | Admin                   | flag config                           | flag                                       |
+| GET    | `/admin/audit`                         | Admin                   | filters/cursor                        | audit entries                              |
+| GET    | `/admin/data-requests`                 | Admin/privacy           | filters/cursor                        | data requests                              |
+| PATCH  | `/admin/data-requests/:id`             | Admin/privacy           | status/result                         | data request                               |
+| GET    | `/admin/provider-budgets`              | Admin                   | environment/provider filters          | provider budget status                     |
+| PATCH  | `/admin/provider-budgets/:id`          | Admin                   | budget, thresholds, emergency ceiling | provider budget                            |
+| GET    | `/admin/required-field-matrices`       | Admin                   | category/status filters               | required-field matrices                    |
+| PATCH  | `/admin/required-field-matrices/:id`   | Admin                   | backend validation matrix             | required-field matrix                      |
 
 Implemented Phase 3E listing-review reason codes are: `meets_policy`, `missing_or_unclear_information`, `photo_quality_issue`, `contact_info_in_text`, `brokerage_language_detected`, `prohibited_text_detected`, `duplicate_listing_signal`, `inconsistent_category_details`, `unsafe_or_fraud_risk`, and `other_policy_issue`. Later report, appeal, and broad trust-and-fraud operations may add separate reason vocabularies.
 
