@@ -140,6 +140,8 @@ Exit criteria:
 - Freshness jobs suppress stale listings.
 - Owner metrics affect ranking inputs.
 
+Phase 5 status note: owner/PG-manager dashboard operations and inventory freshness controls are now implemented. Authenticated publishers can view an owner dashboard, pause live listings, renew freshness, mark listings rented, republish paused/occupied/expired listings with fresh availability, and manage PG/shared inventory units with ownership and optimistic version checks. A worker-facing stale suppression job expires live listings whose availability confirmation is overdue, and public listing DTOs expose only bounded freshness metadata. The mobile app includes an owner dashboard entry, operational action buttons, lead metric placeholders, and basic bed availability updates. Remaining later work includes real contact/chat/visit leads, notification reminders, saved-search alert delivery, response-rate computation from actual interactions, ranking changes from owner metrics, reports/appeals, and broader trust/support/admin operations.
+
 ## Phase 6 Interaction, Chat, Contact, Visits, Notifications
 
 Dependencies: Phase 4 searchable listings, Phase 5 lead concepts.

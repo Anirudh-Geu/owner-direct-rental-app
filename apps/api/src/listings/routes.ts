@@ -7,6 +7,9 @@ import {
   ListingDraftCreateRequestSchema,
   ListingDraftUpdateRequestSchema,
   ListingEditSubmitRequestSchema,
+  OwnerInventoryUnitCreateRequestSchema,
+  OwnerInventoryUnitPatchRequestSchema,
+  OwnerListingOperationRequestSchema,
   PublisherDeclarationAcceptanceRequestSchema,
   getListingRequiredFieldMatrix,
 } from '@rental/contracts';
@@ -73,6 +76,20 @@ export const createListingRouter = (
     }
   });
 
+  router.get(
+    '/listings/owner-dashboard',
+    listingRateLimit,
+    ...publisherGate,
+    async (req, res, next) => {
+      try {
+        const data = await service.getOwnerDashboard(req.user!);
+        res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   router.get('/listings/:id', listingRateLimit, ...publisherGate, async (req, res, next) => {
     try {
       const listing = await service.getOwned(req.user!, routeParam(req.params.id));
@@ -82,14 +99,19 @@ export const createListingRouter = (
     }
   });
 
-  router.get('/listings/:id/edit-state', listingRateLimit, ...publisherGate, async (req, res, next) => {
-    try {
-      const data = await service.getEditableState(req.user!, routeParam(req.params.id));
-      res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
-    } catch (error) {
-      next(error);
-    }
-  });
+  router.get(
+    '/listings/:id/edit-state',
+    listingRateLimit,
+    ...publisherGate,
+    async (req, res, next) => {
+      try {
+        const data = await service.getEditableState(req.user!, routeParam(req.params.id));
+        res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   router.get(
     '/listings/:id/revisions/pending',
@@ -147,7 +169,11 @@ export const createListingRouter = (
           idempotencyKey,
           context,
         );
-        res.json({ ok: true, data: { submission: result }, meta: { correlationId: req.correlationId } });
+        res.json({
+          ok: true,
+          data: { submission: result },
+          meta: { correlationId: req.correlationId },
+        });
       } catch (error) {
         next(error);
       }
@@ -192,6 +218,102 @@ export const createListingRouter = (
           req.correlationId,
         );
         res.json({ ok: true, data: { listing }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  for (const [path, operation] of [
+    ['pause', 'pause'],
+    ['renew', 'renew'],
+    ['mark-rented', 'mark_rented'],
+    ['republish', 'republish'],
+  ] as const) {
+    router.post(
+      `/listings/:id/${path}`,
+      listingRateLimit,
+      ...publisherGate,
+      requireAgeDeclaration,
+      async (req, res, next) => {
+        try {
+          const input = OwnerListingOperationRequestSchema.parse(req.body);
+          const listing = await service.applyOwnerOperation(
+            req.user!,
+            routeParam(req.params.id),
+            operation,
+            input,
+            req.correlationId,
+          );
+          res.json({ ok: true, data: { listing }, meta: { correlationId: req.correlationId } });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+  }
+
+  router.get('/listings/:id/units', listingRateLimit, ...publisherGate, async (req, res, next) => {
+    try {
+      const results = await service.listInventoryUnits(req.user!, routeParam(req.params.id));
+      res.json({ ok: true, data: { results }, meta: { correlationId: req.correlationId } });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.post(
+    '/listings/:id/units',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const input = OwnerInventoryUnitCreateRequestSchema.parse(req.body);
+        const unit = await service.createInventoryUnit(req.user!, routeParam(req.params.id), input);
+        res
+          .status(201)
+          .json({ ok: true, data: { unit }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.patch(
+    '/listings/:id/units/:unitId',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const input = OwnerInventoryUnitPatchRequestSchema.parse(req.body);
+        const unit = await service.updateInventoryUnit(
+          req.user!,
+          routeParam(req.params.id),
+          routeParam(req.params.unitId),
+          input,
+        );
+        res.json({ ok: true, data: { unit }, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  router.delete(
+    '/listings/:id/units/:unitId',
+    listingRateLimit,
+    ...publisherGate,
+    requireAgeDeclaration,
+    async (req, res, next) => {
+      try {
+        const result = await service.deleteInventoryUnit(
+          req.user!,
+          routeParam(req.params.id),
+          routeParam(req.params.unitId),
+        );
+        res.json({ ok: true, data: result, meta: { correlationId: req.correlationId } });
       } catch (error) {
         next(error);
       }

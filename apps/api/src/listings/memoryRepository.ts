@@ -25,6 +25,7 @@ import type {
   StoredReviewDecision,
   ListingSubmissionStoredResult,
   StoredListing,
+  StoredInventoryUnit,
   StoredPendingListingRevision,
 } from './repository.js';
 import { InvalidPublicListingCursorError, InvalidReviewCursorError } from './repository.js';
@@ -57,6 +58,7 @@ export class InMemoryListingRepository implements ListingRepository {
   private readonly checks = new Map<string, StoredAutomatedCheckRun>();
   private readonly decisions: StoredReviewDecision[] = [];
   private readonly audits: StoredListingAuditEvent[] = [];
+  private readonly units = new Map<string, StoredInventoryUnit>();
   private readonly reviewIdempotency = new Map<
     string,
     {
@@ -140,6 +142,232 @@ export class InMemoryListingRepository implements ListingRepository {
     return [...this.listings.values()]
       .filter((listing) => listing.ownerId === ownerId)
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
+
+  async updateListingOperationalState(
+    input: Parameters<ListingRepository['updateListingOperationalState']>[0],
+  ) {
+    const current = this.listings.get(input.listingId);
+    if (!current || current.ownerId !== input.ownerId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    const allowed = allowedOwnerOperationStatuses[input.operation];
+    if (!(allowed as readonly ListingState[]).includes(current.status)) {
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: current.status,
+      };
+    }
+    if (current.version !== input.expectedVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+
+    const nextStatus = statusForOwnerOperation(input.operation);
+    const updatedDraft =
+      input.availabilityDate && (input.operation === 'renew' || input.operation === 'republish')
+        ? {
+            ...current.draft,
+            details: { ...current.draft.details, availabilityDate: input.availabilityDate },
+          }
+        : current.draft;
+    const freshness = ownerOperationFreshness({
+      current,
+      lastConfirmedAt:
+        input.operation === 'renew' || input.operation === 'republish'
+          ? input.now
+          : current.freshness?.lastConfirmedAt,
+      nextConfirmationDueAt:
+        nextStatus === 'live'
+          ? input.nextConfirmationDueAt
+          : current.freshness?.nextConfirmationDueAt,
+      clearStaleSuppressedAt: input.operation === 'republish',
+    });
+    const updated: StoredListing = {
+      ...current,
+      status: nextStatus,
+      draft: updatedDraft,
+      version: current.version + 1,
+      ...(freshness ? { freshness } : {}),
+      ...(input.operation === 'republish' || input.operation === 'renew'
+        ? { liveAt: current.liveAt ?? input.now }
+        : {}),
+      updatedAt: input.now,
+    };
+    this.listings.set(current.id, updated);
+    this.audits.push({
+      id: opaqueId(),
+      propertyId: current.id,
+      actorId: input.ownerId,
+      action: 'owner_operation_applied',
+      fromStatus: current.status,
+      toStatus: nextStatus,
+      version: updated.version,
+      reasonCodes: [input.operation],
+      ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+      createdAt: input.now,
+    });
+    return { ok: true as const, listing: updated };
+  }
+
+  async listInventoryUnits(ownerId: string, listingId: string) {
+    return [...this.units.values()]
+      .filter((unit) => unit.ownerId === ownerId && unit.listingId === listingId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  async createInventoryUnit(input: Parameters<ListingRepository['createInventoryUnit']>[0]) {
+    const listing = this.listings.get(input.listingId);
+    if (!listing || listing.ownerId !== input.ownerId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    if (!['live', 'paused', 'occupied', 'expired'].includes(listing.status)) {
+      return {
+        ok: false as const,
+        reason: 'invalid_state' as const,
+        currentStatus: listing.status,
+      };
+    }
+    if (listing.version !== input.expectedListingVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: listing.version,
+      };
+    }
+    const now = new Date();
+    const unit: StoredInventoryUnit = {
+      id: opaqueId(),
+      listingId: listing.id,
+      ownerId: input.ownerId,
+      status: input.unit.status,
+      ...(input.unit.roomType ? { roomType: input.unit.roomType } : {}),
+      ...(input.unit.occupancy !== undefined ? { occupancy: input.unit.occupancy } : {}),
+      ...(input.unit.totalBeds !== undefined ? { totalBeds: input.unit.totalBeds } : {}),
+      ...(input.unit.availableBeds !== undefined
+        ? { availableBeds: input.unit.availableBeds }
+        : {}),
+      ...(input.unit.rentOverrideRupees !== undefined
+        ? { rentOverrideRupees: input.unit.rentOverrideRupees }
+        : {}),
+      ...(input.unit.availabilityDate ? { availabilityDate: input.unit.availabilityDate } : {}),
+      ...(input.unit.genderPolicy ? { genderPolicy: input.unit.genderPolicy } : {}),
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.units.set(unit.id, unit);
+    this.audits.push({
+      id: opaqueId(),
+      propertyId: listing.id,
+      actorId: input.ownerId,
+      action: 'inventory_unit_created',
+      version: listing.version,
+      reasonCodes: [],
+      createdAt: now,
+    });
+    return { ok: true as const, unit };
+  }
+
+  async updateInventoryUnit(input: Parameters<ListingRepository['updateInventoryUnit']>[0]) {
+    const current = this.units.get(input.unitId);
+    if (!current || current.ownerId !== input.ownerId || current.listingId !== input.listingId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    if (current.version !== input.patch.expectedVersion) {
+      return {
+        ok: false as const,
+        reason: 'version_conflict' as const,
+        currentVersion: current.version,
+      };
+    }
+    const now = new Date();
+    const updated: StoredInventoryUnit = {
+      ...current,
+      ...(input.patch.status !== undefined ? { status: input.patch.status } : {}),
+      ...(input.patch.roomType !== undefined ? { roomType: input.patch.roomType } : {}),
+      ...(input.patch.occupancy !== undefined ? { occupancy: input.patch.occupancy } : {}),
+      ...(input.patch.totalBeds !== undefined ? { totalBeds: input.patch.totalBeds } : {}),
+      ...(input.patch.availableBeds !== undefined
+        ? { availableBeds: input.patch.availableBeds }
+        : {}),
+      ...(input.patch.rentOverrideRupees !== undefined
+        ? { rentOverrideRupees: input.patch.rentOverrideRupees }
+        : {}),
+      ...(input.patch.availabilityDate !== undefined
+        ? { availabilityDate: input.patch.availabilityDate }
+        : {}),
+      ...(input.patch.genderPolicy !== undefined ? { genderPolicy: input.patch.genderPolicy } : {}),
+      version: current.version + 1,
+      updatedAt: now,
+    };
+    this.units.set(current.id, updated);
+    this.audits.push({
+      id: opaqueId(),
+      propertyId: current.listingId,
+      actorId: input.ownerId,
+      action: 'inventory_unit_updated',
+      version: updated.version,
+      reasonCodes: [],
+      createdAt: now,
+    });
+    return { ok: true as const, unit: updated };
+  }
+
+  async deleteInventoryUnit(input: Parameters<ListingRepository['deleteInventoryUnit']>[0]) {
+    const current = this.units.get(input.unitId);
+    if (!current || current.ownerId !== input.ownerId || current.listingId !== input.listingId) {
+      return { ok: false as const, reason: 'not_found_or_forbidden' as const };
+    }
+    this.units.delete(input.unitId);
+    this.audits.push({
+      id: opaqueId(),
+      propertyId: current.listingId,
+      actorId: input.ownerId,
+      action: 'inventory_unit_deleted',
+      version: current.version,
+      reasonCodes: [],
+      createdAt: new Date(),
+    });
+    return { ok: true as const };
+  }
+
+  async suppressStaleListings(input: Parameters<ListingRepository['suppressStaleListings']>[0]) {
+    const stale = [...this.listings.values()]
+      .filter(
+        (listing) =>
+          listing.status === 'live' &&
+          listing.freshness?.nextConfirmationDueAt &&
+          listing.freshness.nextConfirmationDueAt <= input.dueBefore,
+      )
+      .slice(0, input.limit);
+    const updated = stale.map((listing) => {
+      const next = {
+        ...listing,
+        status: 'expired' as const,
+        version: listing.version + 1,
+        freshness: { ...listing.freshness, staleSuppressedAt: input.now },
+        updatedAt: input.now,
+      };
+      this.listings.set(listing.id, next);
+      this.audits.push({
+        id: opaqueId(),
+        propertyId: listing.id,
+        actorId: 'system',
+        action: 'stale_suppressed',
+        fromStatus: 'live',
+        toStatus: 'expired',
+        version: next.version,
+        reasonCodes: ['availability_confirmation_due'],
+        createdAt: input.now,
+      });
+      return next;
+    });
+    return updated;
   }
 
   async updateListingDraft(input: Parameters<ListingRepository['updateListingDraft']>[0]) {
@@ -580,12 +808,12 @@ export class InMemoryListingRepository implements ListingRepository {
         status: current.status,
       };
       const mediaForCheck = readyMedia.map((asset) => ({
-          id: asset.id,
-          ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
-          width: asset.width,
-          height: asset.height,
-          bytes: asset.bytes,
-        }));
+        id: asset.id,
+        ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
+        width: asset.width,
+        height: asset.height,
+        bytes: asset.bytes,
+      }));
       const preliminaryCheck = await input.checkProvider.run({
         listing: listingForCheck,
         media: mediaForCheck,
@@ -837,12 +1065,16 @@ export class InMemoryListingRepository implements ListingRepository {
     let stored: ListingReviewDecisionStoredResult;
     if (!current) {
       stored = { ok: false, status: 404, code: 'NOT_FOUND', message: 'Listing was not found' };
-    } else if (current.status !== 'manual_review' && current.pendingRevision?.status !== 'manual_review') {
+    } else if (
+      current.status !== 'manual_review' &&
+      current.pendingRevision?.status !== 'manual_review'
+    ) {
       stored = {
         ok: false,
         status: 409,
         code: 'STATE_CONFLICT',
-        message: 'Only listings or revisions awaiting manual review can receive moderation decisions',
+        message:
+          'Only listings or revisions awaiting manual review can receive moderation decisions',
         details: { currentStatus: current.status },
       };
     } else if (current.version !== input.expectedVersion) {
@@ -868,7 +1100,10 @@ export class InMemoryListingRepository implements ListingRepository {
         isMaterialEditReview && input.decision !== 'approve'
           ? {
               ...current.pendingRevision!,
-              status: toStatus === 'changes_required' ? 'changes_required' as const : 'rejected' as const,
+              status:
+                toStatus === 'changes_required'
+                  ? ('changes_required' as const)
+                  : ('rejected' as const),
               revisionVersion: current.pendingRevision!.revisionVersion + 1,
               updatedAt: now,
             }
@@ -918,9 +1153,10 @@ export class InMemoryListingRepository implements ListingRepository {
         id: opaqueId(),
         propertyId: current.id,
         actorId: input.actorId,
-        action: isMaterialEditReview && input.decision === 'approve'
-          ? 'edit_revision_applied'
-          : 'moderation_decision_applied',
+        action:
+          isMaterialEditReview && input.decision === 'approve'
+            ? 'edit_revision_applied'
+            : 'moderation_decision_applied',
         fromStatus: isMaterialEditReview ? 'manual_review' : current.status,
         toStatus,
         version: updated.version,
@@ -1013,7 +1249,8 @@ export class InMemoryListingRepository implements ListingRepository {
   private restorePreviousFingerprint(revision: StoredPendingListingRevision) {
     if (!revision.previousFingerprint) return;
     const existingIndex = this.fingerprints.findIndex(
-      (storedFingerprint) => storedFingerprint.listingId === revision.previousFingerprint!.listingId,
+      (storedFingerprint) =>
+        storedFingerprint.listingId === revision.previousFingerprint!.listingId,
     );
     if (existingIndex >= 0) {
       this.fingerprints[existingIndex] = revision.previousFingerprint;
@@ -1034,7 +1271,8 @@ export class InMemoryListingRepository implements ListingRepository {
         storedFingerprint.unitFingerprintHash === revision.proposedFingerprint!.unitFingerprintHash,
     );
     const currentIndex = this.fingerprints.findIndex(
-      (storedFingerprint) => storedFingerprint.listingId === revision.proposedFingerprint!.listingId,
+      (storedFingerprint) =>
+        storedFingerprint.listingId === revision.proposedFingerprint!.listingId,
     );
     if (duplicateIndex >= 0) {
       if (currentIndex >= 0) this.fingerprints.splice(currentIndex, 1);
@@ -1053,6 +1291,34 @@ const statusForDecision = (decision: AdminListingReviewDecision): ListingState =
   if (decision === 'request_changes') return 'changes_required';
   return 'rejected';
 };
+
+const allowedOwnerOperationStatuses = {
+  pause: ['live'],
+  renew: ['live', 'expired'],
+  mark_rented: ['live', 'paused', 'expired'],
+  republish: ['paused', 'occupied', 'expired'],
+} as const satisfies Record<string, readonly ListingState[]>;
+
+const statusForOwnerOperation = (
+  operation: Parameters<ListingRepository['updateListingOperationalState']>[0]['operation'],
+): ListingState => {
+  if (operation === 'pause') return 'paused';
+  if (operation === 'mark_rented') return 'occupied';
+  return 'live';
+};
+
+const ownerOperationFreshness = (input: {
+  current: StoredListing;
+  lastConfirmedAt?: Date | undefined;
+  nextConfirmationDueAt?: Date | undefined;
+  clearStaleSuppressedAt: boolean;
+}): StoredListing['freshness'] => ({
+  ...(input.lastConfirmedAt ? { lastConfirmedAt: input.lastConfirmedAt } : {}),
+  ...(input.nextConfirmationDueAt ? { nextConfirmationDueAt: input.nextConfirmationDueAt } : {}),
+  ...(!input.clearStaleSuppressedAt && input.current.freshness?.staleSuppressedAt
+    ? { staleSuppressedAt: input.current.freshness.staleSuppressedAt }
+    : {}),
+});
 
 const editResult = (input: {
   listing: StoredListing;
@@ -1288,7 +1554,8 @@ const comparePublicListings = (
   return time || a.listing.id.localeCompare(b.listing.id) * (order === 'oldest' ? 1 : -1);
 };
 
-const publicSortDate = (listing: StoredListing) => listing.updatedAt ?? listing.liveAt ?? listing.createdAt;
+const publicSortDate = (listing: StoredListing) =>
+  listing.updatedAt ?? listing.liveAt ?? listing.createdAt;
 
 const encodePublicCursor = (entry: PublicSortEntry, sort: PublicListingQuery['sort']) =>
   Buffer.from(
@@ -1370,10 +1637,7 @@ const distanceKm = (lat1: number, lon1: number, lat2: number, lon2: number) => {
   const dLon = toRadians(lon2 - lon1);
   const a =
     Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
+    Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
   return radius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 

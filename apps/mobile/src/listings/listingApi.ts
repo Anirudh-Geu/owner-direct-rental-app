@@ -13,6 +13,12 @@ import {
   type ListingPhotoMimeType,
   type ListingRequirementsResponse,
   type ListingSubmissionResult,
+  type OwnerDashboardResponse,
+  type OwnerInventoryListResponse,
+  type OwnerInventoryUnitCreateRequest,
+  type OwnerInventoryUnitDto,
+  type OwnerInventoryUnitPatchRequest,
+  type OwnerListingOperationRequest,
   type OwnerListingDto,
   type OwnerMediaDto,
   type PublisherDeclarationAcceptanceRequest,
@@ -62,6 +68,12 @@ export const listMyListings = (token: string) =>
     method: 'GET',
     token,
   }).then((data) => data.results);
+
+export const getOwnerDashboard = (token: string) =>
+  apiFetch<OwnerDashboardResponse>('/listings/owner-dashboard', {
+    method: 'GET',
+    token,
+  });
 
 export const getListingDraft = (token: string, listingId: string) =>
   apiFetch<{ listing: OwnerListingDto }>(`/listings/${encodeURIComponent(listingId)}`, {
@@ -190,6 +202,62 @@ export const submitListingDraft = (
     },
   ).then((data) => data.submission);
 
+export const applyOwnerListingOperation = (
+  token: string,
+  listingId: string,
+  operation: 'pause' | 'renew' | 'mark-rented' | 'republish',
+  input: OwnerListingOperationRequest,
+) =>
+  apiFetch<{ listing: OwnerListingDto }>(
+    `/listings/${encodeURIComponent(listingId)}/${operation}`,
+    {
+      method: 'POST',
+      token,
+      body: JSON.stringify(input),
+    },
+  ).then((data) => data.listing);
+
+export const listInventoryUnits = (token: string, listingId: string) =>
+  apiFetch<OwnerInventoryListResponse>(`/listings/${encodeURIComponent(listingId)}/units`, {
+    method: 'GET',
+    token,
+  });
+
+export const createInventoryUnit = (
+  token: string,
+  listingId: string,
+  input: OwnerInventoryUnitCreateRequest,
+) =>
+  apiFetch<{ unit: OwnerInventoryUnitDto }>(`/listings/${encodeURIComponent(listingId)}/units`, {
+    method: 'POST',
+    token,
+    body: JSON.stringify(input),
+  }).then((data) => data.unit);
+
+export const updateInventoryUnit = (
+  token: string,
+  listingId: string,
+  unitId: string,
+  input: OwnerInventoryUnitPatchRequest,
+) =>
+  apiFetch<{ unit: OwnerInventoryUnitDto }>(
+    `/listings/${encodeURIComponent(listingId)}/units/${encodeURIComponent(unitId)}`,
+    {
+      method: 'PATCH',
+      token,
+      body: JSON.stringify(input),
+    },
+  ).then((data) => data.unit);
+
+export const deleteInventoryUnit = (token: string, listingId: string, unitId: string) =>
+  apiFetch<{ removed: true }>(
+    `/listings/${encodeURIComponent(listingId)}/units/${encodeURIComponent(unitId)}`,
+    {
+      method: 'DELETE',
+      token,
+    },
+  );
+
 export type LocalPhotoMetadataReader = (
   asset: LocalPhotoAsset,
 ) => Promise<Pick<LocalPhotoAsset, 'mimeType' | 'sizeBytes'>>;
@@ -226,8 +294,10 @@ export const uploadListingPhoto = async (
   listingId: string,
   asset: LocalPhotoAsset,
   guidedLabel: GuidedPhotoLabel,
-  directUpload: (upload: SignedListingPhotoUploadResponse, asset: LocalPhotoAsset) => Promise<UploadedProviderAsset> =
-    uploadToProvider,
+  directUpload: (
+    upload: SignedListingPhotoUploadResponse,
+    asset: LocalPhotoAsset,
+  ) => Promise<UploadedProviderAsset> = uploadToProvider,
   readMetadata: LocalPhotoMetadataReader = readLocalPhotoMetadata,
 ) => {
   const prepared = await prepareLocalPhotoAsset(asset, readMetadata);
@@ -267,8 +337,7 @@ const prepareLocalPhotoAsset = async (
   asset: LocalPhotoAsset,
   readMetadata: LocalPhotoMetadataReader,
 ): Promise<LocalPhotoAsset & { mimeType: ListingPhotoMimeType; sizeBytes: number }> => {
-  const metadata =
-    asset.mimeType && asset.sizeBytes !== undefined ? {} : await readMetadata(asset);
+  const metadata = asset.mimeType && asset.sizeBytes !== undefined ? {} : await readMetadata(asset);
   const mimeType = asset.mimeType ?? metadata.mimeType;
   const sizeBytes = asset.sizeBytes ?? metadata.sizeBytes;
   if (!mimeType) throw new Error('Photo type could not be checked.');
@@ -292,7 +361,11 @@ const uploadToProvider = async (
 ): Promise<UploadedProviderAsset> => {
   validateUploadTarget(upload);
   const form = new FormData();
-  form.append('file', { uri: asset.uri, name: asset.fileName, type: asset.mimeType } as unknown as Blob);
+  form.append('file', {
+    uri: asset.uri,
+    name: asset.fileName,
+    type: asset.mimeType,
+  } as unknown as Blob);
   form.append('api_key', upload.params.apiKey);
   form.append('timestamp', String(upload.params.timestamp));
   form.append('signature', upload.params.signature);
@@ -349,20 +422,26 @@ const validateUploadTarget = (upload: SignedListingPhotoUploadResponse) => {
   const apiHostname = apiBaseUrl ? new URL(apiBaseUrl).hostname.toLowerCase() : '';
   const localOnlyHosts = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1']);
   if (hostname.endsWith('.test') || (localOnlyHosts.has(hostname) && hostname !== apiHostname)) {
-    throw new Error('Photo upload target is not reachable from this device. Check media configuration.');
+    throw new Error(
+      'Photo upload target is not reachable from this device. Check media configuration.',
+    );
   }
 };
 
 const providerFetch = async (url: string, init: RequestInit) => {
   const controller = typeof AbortController === 'undefined' ? undefined : new AbortController();
-  const timeout = controller ? setTimeout(() => controller.abort(), providerUploadTimeoutMs) : undefined;
+  const timeout = controller
+    ? setTimeout(() => controller.abort(), providerUploadTimeoutMs)
+    : undefined;
   try {
     return await fetch(url, { ...init, ...(controller ? { signal: controller.signal } : {}) });
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new Error('Photo upload timed out. Check your connection and try again.');
     }
-    throw new Error('Photo upload could not reach the upload service. Check your connection and try again.');
+    throw new Error(
+      'Photo upload could not reach the upload service. Check your connection and try again.',
+    );
   } finally {
     if (timeout) clearTimeout(timeout);
   }
@@ -377,8 +456,10 @@ const parseProviderJson = async (response: Response) => {
 };
 
 const providerFailureMessage = (status: number) => {
-  if (status === 400 || status === 415) return 'Photo upload was rejected. Check the file type and size.';
-  if (status === 408 || status === 504) return 'Photo upload timed out. Check your connection and try again.';
+  if (status === 400 || status === 415)
+    return 'Photo upload was rejected. Check the file type and size.';
+  if (status === 408 || status === 504)
+    return 'Photo upload timed out. Check your connection and try again.';
   if (status >= 500) return 'Photo upload service is temporarily unavailable. Please try again.';
   return 'Photo upload failed. Please try again.';
 };

@@ -1,7 +1,7 @@
 export const en = {
   app: {
     welcome: 'Welcome',
-    foundation: 'The application foundation is ready.'
+    foundation: 'The application foundation is ready.',
   },
   onboarding: {
     title: 'Find or list homes directly',
@@ -32,7 +32,9 @@ export const en = {
     deleteAccount: 'Request account deletion',
     signOut: 'Sign out',
     listingEditStatus: 'Listing edit status',
-    editPendingReview: 'A material edit is under review. The current live listing remains unchanged.',
+    ownerDashboard: 'Owner dashboard',
+    editPendingReview:
+      'A material edit is under review. The current live listing remains unchanged.',
     editChangesRequired: 'A material edit needs changes before it can replace the live listing.',
     editRejected: 'A material edit was not applied. The current live listing remains unchanged.',
     resendReady: 'You can request another OTP after the timer.',
@@ -40,13 +42,38 @@ export const en = {
     deletionRequested: 'Deletion request received.',
     yes: 'Yes',
     no: 'No',
-    off: 'Off'
+    off: 'Off',
+  },
+  owner: {
+    title: 'Owner dashboard',
+    live: 'Live',
+    paused: 'Paused',
+    occupied: 'Rented',
+    expired: 'Expired',
+    needsAttention: 'Needs attention',
+    metrics: 'Leads shell',
+    contactRequests: 'Contact requests',
+    visitRequests: 'Visit requests',
+    responseRate: 'Response rate',
+    listings: 'Listings',
+    noListings: 'Your listings will appear here.',
+    pause: 'Pause',
+    renew: 'Renew',
+    markRented: 'Mark rented',
+    republish: 'Republish',
+    inventory: 'Inventory',
+    addUnit: 'Add unit',
+    updateUnit: 'Update unit',
+    availableBeds: 'Available beds',
+    operationDone: 'Listing updated.',
+    unitSaved: 'Inventory saved.',
+    privateSafe: 'Private address and owner identifiers are not shown in public discovery.',
   },
   state: {
     loading: 'Loading',
     empty: 'Nothing to show yet',
     error: 'Something went wrong',
-    retry: 'Try again'
+    retry: 'Try again',
   },
   discovery: {
     explore: 'Explore homes',
@@ -78,7 +105,8 @@ export const en = {
     askOwner: 'Ask owner',
     furnishing: 'Furnishing',
     safeLocation: 'Approximate location',
-    safeLocationCopy: 'Only the public approximate area is shown. Exact address is never displayed here.',
+    safeLocationCopy:
+      'Only the public approximate area is shown. Exact address is never displayed here.',
     approximateArea: 'Approximate area',
     amenities: 'Amenities',
     noFavorites: 'Saved listings will appear here.',
@@ -95,7 +123,7 @@ export const en = {
       independent_room: 'Room',
       studio_1rk: '1RK/studio',
       flat: 'Flat',
-      independent_house: 'House'
-    }
-  }
+      independent_house: 'House',
+    },
+  },
 } as const;

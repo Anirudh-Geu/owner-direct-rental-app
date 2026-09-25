@@ -173,7 +173,12 @@ describe('Phase 3D mobile listing API client', () => {
     };
     vi.stubGlobal(
       'fetch',
-      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }) })),
+      vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ ok: true, data: { upload: signedUpload } }),
+        }),
+      ),
     );
     const { uploadListingPhoto } = await import('./listingApi');
     const directUpload = vi.fn();
@@ -326,14 +331,19 @@ describe('Phase 3D mobile listing API client', () => {
     vi.stubGlobal('fetch', fetchMock);
     const { uploadListingPhoto } = await import('./listingApi');
 
-    const media = await uploadListingPhoto('token', 'listing-1', {
-      uri: 'file:///room.jpg',
-      fileName: 'room.jpg',
-      mimeType: 'image/jpeg',
-      sizeBytes: 1200,
-      width: 1200,
-      height: 800,
-    }, 'room');
+    const media = await uploadListingPhoto(
+      'token',
+      'listing-1',
+      {
+        uri: 'file:///room.jpg',
+        fileName: 'room.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 1200,
+        width: 1200,
+        height: 800,
+      },
+      'room',
+    );
 
     expect(media.orderVersion).toBe(4);
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -371,12 +381,17 @@ describe('Phase 3D mobile listing API client', () => {
     const { uploadListingPhoto } = await import('./listingApi');
 
     await expect(
-      uploadListingPhoto('token', 'listing-1', {
-        uri: 'file:///room.jpg',
-        fileName: 'room.jpg',
-        mimeType: 'image/jpeg',
-        sizeBytes: 1200,
-      }, 'room'),
+      uploadListingPhoto(
+        'token',
+        'listing-1',
+        {
+          uri: 'file:///room.jpg',
+          fileName: 'room.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 1200,
+        },
+        'room',
+      ),
     ).rejects.toThrow('not reachable');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -414,12 +429,17 @@ describe('Phase 3D mobile listing API client', () => {
     const { uploadListingPhoto } = await import('./listingApi');
 
     await expect(
-      uploadListingPhoto('token', 'listing-1', {
-        uri: 'file:///room.jpg',
-        fileName: 'room.jpg',
-        mimeType: 'image/jpeg',
-        sizeBytes: 1200,
-      }, 'room'),
+      uploadListingPhoto(
+        'token',
+        'listing-1',
+        {
+          uri: 'file:///room.jpg',
+          fileName: 'room.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 1200,
+        },
+        'room',
+      ),
     ).rejects.toThrow('could not reach');
   });
 
@@ -449,5 +469,67 @@ describe('Phase 3D mobile listing API client', () => {
     await expect(
       reorderListingMedia('token', 'listing-1', { version: 1, orderedMediaIds: ['b', 'a'] }),
     ).rejects.toBeInstanceOf(ApiRequestError);
+  });
+
+  it('calls Phase 5 owner operation and inventory endpoints with versioned payloads', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            data: {
+              listing: {
+                id: 'listing-1',
+                ownerId: 'owner-1',
+                category: 'pg_hostel_bed',
+                publisherRole: 'pg_manager',
+                status: 'paused',
+                draft: {},
+                missingRequiredFields: [],
+                version: 3,
+                createdAt: '2026-09-21T00:00:00.000Z',
+                updatedAt: '2026-09-21T00:00:00.000Z',
+              },
+            },
+          }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            ok: true,
+            data: {
+              unit: { id: 'unit-1', listingId: 'listing-1', status: 'available', version: 1 },
+            },
+          }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const { applyOwnerListingOperation, createInventoryUnit } = await import('./listingApi');
+
+    await applyOwnerListingOperation('token', 'listing-1', 'pause', { expectedVersion: 2 });
+    await createInventoryUnit('token', 'listing-1', {
+      expectedListingVersion: 3,
+      status: 'available',
+      availableBeds: 2,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      'https://api.test/api/v1/listings/listing-1/pause',
+      expect.objectContaining({
+        method: 'POST',
+        body: '{"expectedVersion":2}',
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://api.test/api/v1/listings/listing-1/units',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.stringContaining('"expectedListingVersion":3'),
+      }),
+    );
   });
 });

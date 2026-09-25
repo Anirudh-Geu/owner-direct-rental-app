@@ -187,8 +187,7 @@ export type ListingState = z.infer<typeof ListingStateSchema>;
 
 export const currentPublisherDeclaration = {
   version: 'listing-declaration-2026-09-17',
-  text:
-    'I declare that I am at least 18 years old; I am the property owner or an authorized PG manager; I do not charge brokerage; the listing information is accurate to the best of my knowledge; I am authorized to advertise this accommodation; I am not submitting prohibited, misleading, discriminatory, fraudulent, or duplicate content; and I accept the current declaration and terms version.',
+  text: 'I declare that I am at least 18 years old; I am the property owner or an authorized PG manager; I do not charge brokerage; the listing information is accurate to the best of my knowledge; I am authorized to advertise this accommodation; I am not submitting prohibited, misleading, discriminatory, fraudulent, or duplicate content; and I accept the current declaration and terms version.',
 } as const;
 
 export const PublisherDeclarationAcceptanceRequestSchema = z
@@ -216,9 +215,7 @@ export const AutomatedListingCheckReasonCodeSchema = z.enum([
   'inconsistent_category_details',
   'photo_metadata_issue',
 ]);
-export type AutomatedListingCheckReasonCode = z.infer<
-  typeof AutomatedListingCheckReasonCodeSchema
->;
+export type AutomatedListingCheckReasonCode = z.infer<typeof AutomatedListingCheckReasonCodeSchema>;
 
 export const AutomatedListingCheckDecisionSchema = z.enum([
   'passed_publish',
@@ -418,6 +415,62 @@ export const ListingUnitDraftSchema = z
     version: z.number().int().min(1).optional(),
   })
   .strict();
+
+export const InventoryUnitStatusSchema = z.enum(['draft', 'available', 'occupied', 'paused']);
+export type InventoryUnitStatus = z.infer<typeof InventoryUnitStatusSchema>;
+
+export const OwnerInventoryUnitDtoSchema = z
+  .object({
+    id: z.string(),
+    listingId: z.string(),
+    status: InventoryUnitStatusSchema,
+    roomType: z.string().optional(),
+    occupancy: z.number().int().min(1).max(20).optional(),
+    totalBeds: z.number().int().min(1).max(500).optional(),
+    availableBeds: z.number().int().min(0).max(500).optional(),
+    rentOverrideRupees: RupeesSchema.optional(),
+    availabilityDate: ListingAvailabilityDateSchema.optional(),
+    genderPolicy: z.enum(['male', 'female', 'any', 'family', 'other']).optional(),
+    version: z.number().int().min(1),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type OwnerInventoryUnitDto = z.infer<typeof OwnerInventoryUnitDtoSchema>;
+
+export const OwnerInventoryUnitCreateRequestSchema = ListingUnitDraftSchema.omit({
+  clientId: true,
+  version: true,
+})
+  .extend({
+    expectedListingVersion: z.number().int().min(1),
+    status: InventoryUnitStatusSchema.default('available'),
+  })
+  .strict();
+export type OwnerInventoryUnitCreateRequest = z.infer<typeof OwnerInventoryUnitCreateRequestSchema>;
+
+export const OwnerInventoryUnitPatchRequestSchema = ListingUnitDraftSchema.omit({
+  clientId: true,
+  version: true,
+})
+  .extend({
+    expectedVersion: z.number().int().min(1),
+    status: InventoryUnitStatusSchema.optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.status !== undefined ||
+      value.roomType !== undefined ||
+      value.occupancy !== undefined ||
+      value.totalBeds !== undefined ||
+      value.availableBeds !== undefined ||
+      value.rentOverrideRupees !== undefined ||
+      value.availabilityDate !== undefined ||
+      value.genderPolicy !== undefined,
+    { message: 'At least one inventory field is required' },
+  );
+export type OwnerInventoryUnitPatchRequest = z.infer<typeof OwnerInventoryUnitPatchRequestSchema>;
 
 export const ListingDraftFieldsSchema = z
   .object({
@@ -732,7 +785,12 @@ export const PublicListingDtoSchema = z
     publisherType: PublisherTypeSchema,
     zeroBrokerage: z.boolean(),
     zeroBrokerageLabel: z.string(),
-    media: z.array(z.lazy(() => PublicMediaDtoSchema)).max(40).optional(),
+    availabilityLastConfirmedAt: z.string().datetime().optional(),
+    freshnessStatus: z.enum(['fresh', 'confirmation_due', 'stale_suppressed']).optional(),
+    media: z
+      .array(z.lazy(() => PublicMediaDtoSchema))
+      .max(40)
+      .optional(),
     coverPhoto: z.lazy(() => PublicMediaDtoSchema).optional(),
     liveAt: z.string().datetime().optional(),
     version: z.number().int().min(1),
@@ -776,9 +834,7 @@ export const OwnerPendingListingRevisionDtoSchema = z
     updatedAt: z.string().datetime(),
   })
   .strict();
-export type OwnerPendingListingRevisionDto = z.infer<
-  typeof OwnerPendingListingRevisionDtoSchema
->;
+export type OwnerPendingListingRevisionDto = z.infer<typeof OwnerPendingListingRevisionDtoSchema>;
 
 export const OwnerListingDtoSchema = z
   .object({
@@ -791,11 +847,68 @@ export const OwnerListingDtoSchema = z
     missingRequiredFields: z.array(MissingFieldSchema),
     version: z.number().int().min(1),
     pendingRevision: OwnerPendingListingRevisionDtoSchema.optional(),
+    freshness: z
+      .object({
+        lastConfirmedAt: z.string().datetime().optional(),
+        nextConfirmationDueAt: z.string().datetime().optional(),
+        staleSuppressedAt: z.string().datetime().optional(),
+      })
+      .strict()
+      .optional(),
     createdAt: z.string().datetime(),
     updatedAt: z.string().datetime(),
   })
   .strict();
 export type OwnerListingDto = z.infer<typeof OwnerListingDtoSchema>;
+
+export const OwnerListingOperationSchema = z.enum(['pause', 'renew', 'mark_rented', 'republish']);
+export type OwnerListingOperation = z.infer<typeof OwnerListingOperationSchema>;
+
+export const OwnerListingOperationRequestSchema = z
+  .object({
+    expectedVersion: z.number().int().min(1),
+    reason: z.string().trim().max(300).optional(),
+    availabilityDate: ListingAvailabilityDateSchema.optional(),
+  })
+  .strict();
+export type OwnerListingOperationRequest = z.infer<typeof OwnerListingOperationRequestSchema>;
+
+export const OwnerListingOperationResponseSchema = z
+  .object({ listing: OwnerListingDtoSchema })
+  .strict();
+export type OwnerListingOperationResponse = z.infer<typeof OwnerListingOperationResponseSchema>;
+
+export const OwnerDashboardResponseSchema = z
+  .object({
+    totals: z
+      .object({
+        live: z.number().int().min(0),
+        paused: z.number().int().min(0),
+        occupied: z.number().int().min(0),
+        expired: z.number().int().min(0),
+        needsAttention: z.number().int().min(0),
+      })
+      .strict(),
+    metrics: z
+      .object({
+        activeListings: z.number().int().min(0),
+        totalViews: z.number().int().min(0),
+        totalFavorites: z.number().int().min(0),
+        contactRequests: z.number().int().min(0),
+        visitRequests: z.number().int().min(0),
+        responseRatePct: z.number().int().min(0).max(100).optional(),
+        typicalResponseMinutes: z.number().int().min(0).optional(),
+      })
+      .strict(),
+    listings: z.array(OwnerListingDtoSchema),
+  })
+  .strict();
+export type OwnerDashboardResponse = z.infer<typeof OwnerDashboardResponseSchema>;
+
+export const OwnerInventoryListResponseSchema = z
+  .object({ results: z.array(OwnerInventoryUnitDtoSchema) })
+  .strict();
+export type OwnerInventoryListResponse = z.infer<typeof OwnerInventoryListResponseSchema>;
 
 export const AdminListingDtoSchema = OwnerListingDtoSchema.extend({
   automatedCheckSummary: z
@@ -964,11 +1077,18 @@ const boundedSearchText = z
   .max(120)
   .regex(/^[\p{L}\p{N}\s.,'&()/+-]+$/u, 'Search text contains unsupported characters');
 
-const normalizedStringList = z.preprocess((value) => {
-  if (Array.isArray(value)) return value;
-  if (typeof value === 'string') return value.split(',').map((item) => item.trim()).filter(Boolean);
-  return value;
-}, z.array(z.string().trim().min(1).max(80)).max(24));
+const normalizedStringList = z.preprocess(
+  (value) => {
+    if (Array.isArray(value)) return value;
+    if (typeof value === 'string')
+      return value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+    return value;
+  },
+  z.array(z.string().trim().min(1).max(80)).max(24),
+);
 
 const BooleanQuerySchema = z.preprocess((value) => {
   if (value === true || value === false) return value;
@@ -1002,18 +1122,14 @@ const refineRentRange = (
   value: { minRent?: number | undefined; maxRent?: number | undefined },
   context: z.RefinementCtx,
 ) => {
-    if (
-      value.minRent !== undefined &&
-      value.maxRent !== undefined &&
-      value.minRent > value.maxRent
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['minRent'],
-        message: 'minRent cannot exceed maxRent',
-      });
-    }
-  };
+  if (value.minRent !== undefined && value.maxRent !== undefined && value.minRent > value.maxRent) {
+    context.addIssue({
+      code: 'custom',
+      path: ['minRent'],
+      message: 'minRent cannot exceed maxRent',
+    });
+  }
+};
 
 export const PublicListingFiltersSchema = z
   .object(publicListingFilterShape)
@@ -1021,41 +1137,67 @@ export const PublicListingFiltersSchema = z
   .superRefine(refineRentRange);
 export type PublicListingFilters = z.infer<typeof PublicListingFiltersSchema>;
 
-export const PublicListingQuerySchema = z.object(publicListingFilterShape).strict().extend({
-  sort: PublicListingSortSchema.default('newest'),
-  cursor: z.string().trim().min(1).max(600).optional(),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-}).superRefine(refineRentRange);
+export const PublicListingQuerySchema = z
+  .object(publicListingFilterShape)
+  .strict()
+  .extend({
+    sort: PublicListingSortSchema.default('newest'),
+    cursor: z.string().trim().min(1).max(600).optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .superRefine(refineRentRange);
 export type PublicListingQuery = z.infer<typeof PublicListingQuerySchema>;
 
 const { q: publicMapQueryText, ...publicMapFilterShape } = publicListingFilterShape;
 void publicMapQueryText;
 
-export const PublicMapQuerySchema = z.object(publicMapFilterShape).strict().extend({
-  north: z.coerce.number().min(-90).max(90).optional(),
-  south: z.coerce.number().min(-90).max(90).optional(),
-  east: z.coerce.number().min(-180).max(180).optional(),
-  west: z.coerce.number().min(-180).max(180).optional(),
-  latitude: z.coerce.number().min(-90).max(90).optional(),
-  longitude: z.coerce.number().min(-180).max(180).optional(),
-  radiusKm: z.coerce.number().positive().max(25).optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(100),
-}).superRefine((value, context) => {
-  refineRentRange(value, context);
-  const bboxFields = [value.north, value.south, value.east, value.west];
-  const hasAnyBox = bboxFields.some((item) => item !== undefined);
-  const hasAllBox = bboxFields.every((item) => item !== undefined);
-  if (hasAnyBox && !hasAllBox) {
-    context.addIssue({ code: 'custom', path: ['north'], message: 'Bounding boxes require north, south, east and west' });
-  }
-  if (hasAllBox && value.north! <= value.south!) {
-    context.addIssue({ code: 'custom', path: ['north'], message: 'north must be greater than south' });
-  }
-  const hasNearby = value.latitude !== undefined || value.longitude !== undefined || value.radiusKm !== undefined;
-  if (hasNearby && (value.latitude === undefined || value.longitude === undefined || value.radiusKm === undefined)) {
-    context.addIssue({ code: 'custom', path: ['latitude'], message: 'Nearby search requires latitude, longitude and radiusKm' });
-  }
-});
+export const PublicMapQuerySchema = z
+  .object(publicMapFilterShape)
+  .strict()
+  .extend({
+    north: z.coerce.number().min(-90).max(90).optional(),
+    south: z.coerce.number().min(-90).max(90).optional(),
+    east: z.coerce.number().min(-180).max(180).optional(),
+    west: z.coerce.number().min(-180).max(180).optional(),
+    latitude: z.coerce.number().min(-90).max(90).optional(),
+    longitude: z.coerce.number().min(-180).max(180).optional(),
+    radiusKm: z.coerce.number().positive().max(25).optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(100),
+  })
+  .superRefine((value, context) => {
+    refineRentRange(value, context);
+    const bboxFields = [value.north, value.south, value.east, value.west];
+    const hasAnyBox = bboxFields.some((item) => item !== undefined);
+    const hasAllBox = bboxFields.every((item) => item !== undefined);
+    if (hasAnyBox && !hasAllBox) {
+      context.addIssue({
+        code: 'custom',
+        path: ['north'],
+        message: 'Bounding boxes require north, south, east and west',
+      });
+    }
+    if (hasAllBox && value.north! <= value.south!) {
+      context.addIssue({
+        code: 'custom',
+        path: ['north'],
+        message: 'north must be greater than south',
+      });
+    }
+    const hasNearby =
+      value.latitude !== undefined || value.longitude !== undefined || value.radiusKm !== undefined;
+    if (
+      hasNearby &&
+      (value.latitude === undefined ||
+        value.longitude === undefined ||
+        value.radiusKm === undefined)
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['latitude'],
+        message: 'Nearby search requires latitude, longitude and radiusKm',
+      });
+    }
+  });
 export type PublicMapQuery = z.infer<typeof PublicMapQuerySchema>;
 
 export const PublicListingListResponseSchema = z
@@ -1190,9 +1332,7 @@ export const ListingEditableStateResponseSchema = z
     mediaOrderVersion: z.number().int().min(1),
   })
   .strict();
-export type ListingEditableStateResponse = z.infer<
-  typeof ListingEditableStateResponseSchema
->;
+export type ListingEditableStateResponse = z.infer<typeof ListingEditableStateResponseSchema>;
 
 export const CancelPendingListingRevisionRequestSchema = z
   .object({
@@ -1209,11 +1349,7 @@ export type AdminListingReviewStatus = z.infer<typeof AdminListingReviewStatusSc
 export const AdminListingReviewOrderSchema = z.enum(['oldest', 'newest']);
 export type AdminListingReviewOrder = z.infer<typeof AdminListingReviewOrderSchema>;
 
-export const AdminListingReviewDecisionSchema = z.enum([
-  'approve',
-  'request_changes',
-  'reject',
-]);
+export const AdminListingReviewDecisionSchema = z.enum(['approve', 'request_changes', 'reject']);
 export type AdminListingReviewDecision = z.infer<typeof AdminListingReviewDecisionSchema>;
 
 export const AdminListingReviewReasonCodeSchema = z.enum([
@@ -1228,9 +1364,7 @@ export const AdminListingReviewReasonCodeSchema = z.enum([
   'unsafe_or_fraud_risk',
   'other_policy_issue',
 ]);
-export type AdminListingReviewReasonCode = z.infer<
-  typeof AdminListingReviewReasonCodeSchema
->;
+export type AdminListingReviewReasonCode = z.infer<typeof AdminListingReviewReasonCodeSchema>;
 
 export const AdminListingReviewFiltersSchema = z
   .object({
@@ -1335,9 +1469,7 @@ export const AdminListingReviewQueueItemSchema = z
       .strict(),
   })
   .strict();
-export type AdminListingReviewQueueItem = z.infer<
-  typeof AdminListingReviewQueueItemSchema
->;
+export type AdminListingReviewQueueItem = z.infer<typeof AdminListingReviewQueueItemSchema>;
 
 export const AdminReviewListingDtoSchema = OwnerListingDtoSchema.omit({
   ownerId: true,
@@ -1357,9 +1489,7 @@ export const AdminReviewDecisionListingDtoSchema = z
     updatedAt: z.string().datetime(),
   })
   .strict();
-export type AdminReviewDecisionListingDto = z.infer<
-  typeof AdminReviewDecisionListingDtoSchema
->;
+export type AdminReviewDecisionListingDto = z.infer<typeof AdminReviewDecisionListingDtoSchema>;
 
 export const AdminListingReviewDetailSchema = z
   .object({
@@ -1384,9 +1514,7 @@ export const AdminListingReviewQueueResponseSchema = z
     nextCursor: z.string().optional(),
   })
   .strict();
-export type AdminListingReviewQueueResponse = z.infer<
-  typeof AdminListingReviewQueueResponseSchema
->;
+export type AdminListingReviewQueueResponse = z.infer<typeof AdminListingReviewQueueResponseSchema>;
 
 export const AdminListingReviewDecisionRequestSchema = z
   .object({

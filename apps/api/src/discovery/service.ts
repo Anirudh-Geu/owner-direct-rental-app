@@ -56,7 +56,9 @@ export class DiscoveryService {
     const listing = await this.listings.findLivePublicListingById(listingId);
     if (!listing) throw new AppError(404, 'NOT_FOUND', 'Listing was not found');
     const media = await this.publicMediaFor(listing);
-    return PublicListingDetailResponseSchema.parse({ listing: toPublicListingDto(listing, media, true) });
+    return PublicListingDetailResponseSchema.parse({
+      listing: toPublicListingDto(listing, media, true),
+    });
   }
 
   async getPublicMedia(listingId: string) {
@@ -244,7 +246,12 @@ export const toPublicListingDto = (
     policies: toPublicPoliciesDto(draft.policies),
     publisherType: listing.publisherRole === 'pg_manager' ? 'pg_manager' : 'owner',
     zeroBrokerage: draft.zeroBrokerageClaimed === true,
-    zeroBrokerageLabel: draft.zeroBrokerageClaimed === true ? 'Zero brokerage' : 'Brokerage not claimed',
+    zeroBrokerageLabel:
+      draft.zeroBrokerageClaimed === true ? 'Zero brokerage' : 'Brokerage not claimed',
+    ...(listing.freshness?.lastConfirmedAt
+      ? { availabilityLastConfirmedAt: listing.freshness.lastConfirmedAt.toISOString() }
+      : {}),
+    ...(publicFreshnessStatus(listing) ? { freshnessStatus: publicFreshnessStatus(listing) } : {}),
     ...(includeAllMedia ? { media } : {}),
     ...(cover ? { coverPhoto: cover } : {}),
     ...(listing.liveAt ? { liveAt: listing.liveAt.toISOString() } : {}),
@@ -271,11 +278,19 @@ const toPublicCostDto = (cost: StoredListing['draft']['cost']): PublicCostDto =>
   currency: 'INR',
 });
 
-const toPublicDetailsDto = (details: StoredListing['draft']['details']): PublicListingDetailsDto => ({
+const toPublicDetailsDto = (
+  details: StoredListing['draft']['details'],
+): PublicListingDetailsDto => ({
   ...(details?.furnishing !== undefined ? { furnishing: details.furnishing } : {}),
-  ...(details?.availabilityDate !== undefined ? { availabilityDate: details.availabilityDate } : {}),
-  ...(details?.minimumStayMonths !== undefined ? { minimumStayMonths: details.minimumStayMonths } : {}),
-  ...(details?.noticePeriodDays !== undefined ? { noticePeriodDays: details.noticePeriodDays } : {}),
+  ...(details?.availabilityDate !== undefined
+    ? { availabilityDate: details.availabilityDate }
+    : {}),
+  ...(details?.minimumStayMonths !== undefined
+    ? { minimumStayMonths: details.minimumStayMonths }
+    : {}),
+  ...(details?.noticePeriodDays !== undefined
+    ? { noticePeriodDays: details.noticePeriodDays }
+    : {}),
   ...(details?.lockInMonths !== undefined ? { lockInMonths: details.lockInMonths } : {}),
   ...(details?.roomType !== undefined ? { roomType: details.roomType } : {}),
   ...(details?.sharingCount !== undefined ? { sharingCount: details.sharingCount } : {}),
@@ -293,9 +308,13 @@ const toPublicDetailsDto = (details: StoredListing['draft']['details']): PublicL
   ...(details?.floorsInHouse !== undefined ? { floorsInHouse: details.floorsInHouse } : {}),
 });
 
-const toPublicPoliciesDto = (policies: StoredListing['draft']['policies']): PublicListingPoliciesDto => ({
+const toPublicPoliciesDto = (
+  policies: StoredListing['draft']['policies'],
+): PublicListingPoliciesDto => ({
   ...(policies?.genderPolicy !== undefined ? { genderPolicy: policies.genderPolicy } : {}),
-  ...(policies?.tenantPreference !== undefined ? { tenantPreference: policies.tenantPreference } : {}),
+  ...(policies?.tenantPreference !== undefined
+    ? { tenantPreference: policies.tenantPreference }
+    : {}),
   ...(policies?.familyBachelorPreference !== undefined
     ? { familyBachelorPreference: policies.familyBachelorPreference }
     : {}),
@@ -320,11 +339,15 @@ const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
     category: listing.category,
     ...(listing.draft.title ? { title: listing.draft.title } : {}),
     location: {
-      ...(listing.draft.location?.address?.city ? { city: listing.draft.location.address.city } : {}),
+      ...(listing.draft.location?.address?.city
+        ? { city: listing.draft.location.address.city }
+        : {}),
       ...(listing.draft.location?.address?.locality
         ? { locality: listing.draft.location.address.locality }
         : {}),
-      ...(listing.draft.location?.address?.state ? { state: listing.draft.location.address.state } : {}),
+      ...(listing.draft.location?.address?.state
+        ? { state: listing.draft.location.address.state }
+        : {}),
       ...(listing.draft.location?.publicLocationLabel
         ? { publicLocationLabel: listing.draft.location.publicLocationLabel }
         : {}),
@@ -343,10 +366,7 @@ const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
   return PublicMapPointDtoSchema.parse(dto);
 };
 
-const toPublicMediaDto = (
-  asset: StoredMediaAsset,
-  mediaProvider: MediaProvider,
-): PublicMediaDto =>
+const toPublicMediaDto = (asset: StoredMediaAsset, mediaProvider: MediaProvider): PublicMediaDto =>
   PublicMediaDtoSchema.parse({
     id: asset.id,
     ...(asset.guidedLabel ? { guidedLabel: asset.guidedLabel } : {}),
@@ -367,6 +387,17 @@ const toFavoriteDto = (favorite: StoredFavorite, listing: PublicListingDto | nul
 
 const coverPhoto = (media: PublicMediaDto[]) =>
   media.find((asset) => asset.guidedLabel === 'cover') ?? media[0];
+
+const publicFreshnessStatus = (listing: StoredListing): PublicListingDto['freshnessStatus'] => {
+  if (listing.freshness?.staleSuppressedAt) return 'stale_suppressed';
+  if (
+    listing.freshness?.nextConfirmationDueAt &&
+    listing.freshness.nextConfirmationDueAt.getTime() <= Date.now()
+  ) {
+    return 'confirmation_due';
+  }
+  return listing.freshness?.lastConfirmedAt ? 'fresh' : undefined;
+};
 
 const normalizeFilters = (filters: PublicListingFilters): PublicListingFilters => {
   const {
@@ -398,12 +429,17 @@ const normalizeFilters = (filters: PublicListingFilters): PublicListingFilters =
       ? { amenities: uniqueSorted(publicFilters.amenities.map((value) => value.trim())) }
       : {}),
     ...(publicFilters.tenantPreference
-      ? { tenantPreference: uniqueSorted(publicFilters.tenantPreference.map((value) => value.trim())) }
+      ? {
+          tenantPreference: uniqueSorted(
+            publicFilters.tenantPreference.map((value) => value.trim()),
+          ),
+        }
       : {}),
   };
 };
 
-const uniqueSorted = (values: string[]) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const uniqueSorted = (values: string[]) =>
+  [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
 
 const redactContactText = (value: string) =>
   value

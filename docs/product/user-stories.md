@@ -191,6 +191,8 @@ Acceptance criteria:
 - Low-risk count changes can auto-approve with audit.
 - Availability renewal reminders follow policy.
 
+Phase 5 status: version-checked PG/shared inventory unit create, update, list, and delete APIs are implemented, along with a basic mobile bed availability editor. Notification reminders and richer inventory UX remain later work.
+
 ### US-017 Respond to leads
 
 As an owner, I want a lead inbox so that I can handle contact, chat, and visits in one place.
@@ -212,6 +214,8 @@ Acceptance criteria:
 - Outcome is captured.
 - Republish uses saved details but requires fresh availability and review rules.
 - Audit logs record status changes.
+
+Phase 5 status: owners and PG managers can pause, renew, mark rented, and republish listings with optimistic listing versions. Non-live operational statuses are excluded from public discovery because discovery remains live-only. Fresh availability confirmation and stale suppression are implemented; richer outcome capture and notification-driven reminders remain later work.
 
 ## 3. Moderator, Admin, and Support
 

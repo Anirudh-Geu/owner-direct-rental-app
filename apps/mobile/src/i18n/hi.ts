@@ -1,7 +1,7 @@
 export const hi = {
   app: {
     welcome: 'स्वागत है',
-    foundation: 'ऐप की बुनियाद तैयार है।'
+    foundation: 'ऐप की बुनियाद तैयार है।',
   },
   onboarding: {
     title: 'सीधे घर खोजें या सूचीबद्ध करें',
@@ -32,6 +32,7 @@ export const hi = {
     deleteAccount: 'खाता हटाने का अनुरोध',
     signOut: 'साइन आउट',
     listingEditStatus: 'लिस्टिंग एडिट स्थिति',
+    ownerDashboard: 'Owner dashboard',
     editPendingReview: 'एक महत्वपूर्ण एडिट समीक्षा में है। मौजूदा लाइव लिस्टिंग बदली नहीं है।',
     editChangesRequired: 'लाइव लिस्टिंग बदलने से पहले महत्वपूर्ण एडिट में बदलाव चाहिए।',
     editRejected: 'महत्वपूर्ण एडिट लागू नहीं हुआ। मौजूदा लाइव लिस्टिंग बदली नहीं है।',
@@ -40,13 +41,38 @@ export const hi = {
     deletionRequested: 'हटाने का अनुरोध मिल गया।',
     yes: 'हां',
     no: 'नहीं',
-    off: 'बंद'
+    off: 'बंद',
+  },
+  owner: {
+    title: 'Owner dashboard',
+    live: 'लाइव',
+    paused: 'पॉज',
+    occupied: 'किराए पर',
+    expired: 'समाप्त',
+    needsAttention: 'ध्यान चाहिए',
+    metrics: 'लीड्स',
+    contactRequests: 'संपर्क अनुरोध',
+    visitRequests: 'विजिट अनुरोध',
+    responseRate: 'रिस्पॉन्स रेट',
+    listings: 'लिस्टिंग',
+    noListings: 'आपकी लिस्टिंग यहां दिखेंगी।',
+    pause: 'पॉज करें',
+    renew: 'Renew',
+    markRented: 'किराए पर मार्क करें',
+    republish: 'फिर से प्रकाशित करें',
+    inventory: 'Inventory',
+    addUnit: 'यूनिट जोड़ें',
+    updateUnit: 'यूनिट अपडेट करें',
+    availableBeds: 'उपलब्ध बेड',
+    operationDone: 'लिस्टिंग अपडेट हो गई।',
+    unitSaved: 'Inventory सेव हो गई।',
+    privateSafe: 'निजी पता और मालिक पहचान public discovery में नहीं दिखते।',
   },
   state: {
     loading: 'लोड हो रहा है',
     empty: 'अभी दिखाने के लिए कुछ नहीं है',
     error: 'कुछ गलत हो गया',
-    retry: 'फिर कोशिश करें'
+    retry: 'फिर कोशिश करें',
   },
   discovery: {
     explore: 'घर खोजें',
@@ -78,7 +104,8 @@ export const hi = {
     askOwner: 'मालिक से पूछें',
     furnishing: 'फर्निशिंग',
     safeLocation: 'अनुमानित स्थान',
-    safeLocationCopy: 'यहां केवल सार्वजनिक अनुमानित क्षेत्र दिखता है। सटीक पता कभी नहीं दिखाया जाता।',
+    safeLocationCopy:
+      'यहां केवल सार्वजनिक अनुमानित क्षेत्र दिखता है। सटीक पता कभी नहीं दिखाया जाता।',
     approximateArea: 'अनुमानित क्षेत्र',
     amenities: 'सुविधाएं',
     noFavorites: 'सेव की गई लिस्टिंग यहां दिखेंगी।',
@@ -95,7 +122,7 @@ export const hi = {
       independent_room: 'रूम',
       studio_1rk: '1RK/studio',
       flat: 'फ्लैट',
-      independent_house: 'घर'
-    }
-  }
+      independent_house: 'घर',
+    },
+  },
 } as const;

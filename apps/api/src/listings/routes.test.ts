@@ -449,3 +449,148 @@ describe('Phase 3A listing persistence helpers', () => {
     );
   });
 });
+
+describe('Phase 5 owner operations and inventory API', () => {
+  const createOwnerContext = async () => {
+    const repository = new InMemoryListingRepository();
+    const app = createApp(
+      env,
+      new DevelopmentAuthenticationProvider('test', true),
+      new InMemoryAuthRepository(),
+      repository,
+    );
+    const auth = token('901', 'pg_manager');
+    await activatePublisher(app, auth, 'pg_manager');
+    const created = await request(app)
+      .post('/api/v1/listings')
+      .set('Authorization', auth)
+      .send({
+        ...fullEnoughDraft,
+        category: 'pg_hostel_bed',
+        details: {
+          ...fullEnoughDraft.details,
+          roomType: 'Triple sharing',
+          sharingCount: 3,
+          totalBeds: 12,
+          availableBeds: 4,
+          bedAvailable: true,
+        },
+        policies: {
+          ...fullEnoughDraft.policies,
+          genderPolicy: 'any',
+          meals: 'available_paid',
+          curfew: '10 PM',
+          visitorPolicy: 'Daytime visits only',
+          bathroomAccess: 'shared',
+        },
+        amenities: ['wifi', 'laundry', 'power_backup'],
+      });
+    const listing = created.body.data.listing as { id: string; ownerId: string; version: number };
+    repository.setListingStatusForTest(listing.id, 'live');
+    return { app, repository, auth, listing };
+  };
+
+  it('returns owner dashboard data and applies version-checked owner operations', async () => {
+    const { app, auth, listing } = await createOwnerContext();
+
+    const dashboard = await request(app)
+      .get('/api/v1/listings/owner-dashboard')
+      .set('Authorization', auth);
+    expect(dashboard.status).toBe(200);
+    expect(dashboard.body.data.totals.live).toBe(1);
+    expect(JSON.stringify(dashboard.body)).not.toMatch(
+      /providerAssetId|publicId|fingerprint|moderationNote|privateEvidence/,
+    );
+
+    const stalePause = await request(app)
+      .post(`/api/v1/listings/${listing.id}/pause`)
+      .set('Authorization', auth)
+      .send({ expectedVersion: listing.version + 1 });
+    expect(stalePause.status).toBe(409);
+    expect(stalePause.body.error.code).toBe('VERSION_CONFLICT');
+
+    const paused = await request(app)
+      .post(`/api/v1/listings/${listing.id}/pause`)
+      .set('Authorization', auth)
+      .send({ expectedVersion: listing.version });
+    expect(paused.status).toBe(200);
+    expect(paused.body.data.listing.status).toBe('paused');
+
+    const republished = await request(app)
+      .post(`/api/v1/listings/${listing.id}/republish`)
+      .set('Authorization', auth)
+      .send({
+        expectedVersion: paused.body.data.listing.version,
+        availabilityDate: '2026-10-10T00:00:00.000Z',
+      });
+    expect(republished.status).toBe(200);
+    expect(republished.body.data.listing.status).toBe('live');
+    expect(republished.body.data.listing.freshness.lastConfirmedAt).toBeTruthy();
+    expect(republished.body.data.listing.draft.details.availabilityDate).toBe(
+      '2026-10-10T00:00:00.000Z',
+    );
+  });
+
+  it('manages inventory units with ownership and unit version checks', async () => {
+    const { app, auth, listing } = await createOwnerContext();
+    const otherOwner = token('902', 'owner');
+    await activatePublisher(app, otherOwner, 'owner');
+
+    const created = await request(app)
+      .post(`/api/v1/listings/${listing.id}/units`)
+      .set('Authorization', auth)
+      .send({
+        expectedListingVersion: listing.version,
+        status: 'available',
+        totalBeds: 6,
+        availableBeds: 3,
+        roomType: 'Triple sharing',
+      });
+    expect(created.status).toBe(201);
+    expect(created.body.data.unit.version).toBe(1);
+
+    const denied = await request(app)
+      .get(`/api/v1/listings/${listing.id}/units`)
+      .set('Authorization', otherOwner);
+    expect(denied.status).toBe(404);
+
+    const staleUpdate = await request(app)
+      .patch(`/api/v1/listings/${listing.id}/units/${created.body.data.unit.id}`)
+      .set('Authorization', auth)
+      .send({ expectedVersion: 99, availableBeds: 2 });
+    expect(staleUpdate.status).toBe(409);
+    expect(staleUpdate.body.error.code).toBe('VERSION_CONFLICT');
+
+    const updated = await request(app)
+      .patch(`/api/v1/listings/${listing.id}/units/${created.body.data.unit.id}`)
+      .set('Authorization', auth)
+      .send({ expectedVersion: 1, availableBeds: 2 });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.unit.availableBeds).toBe(2);
+    expect(updated.body.data.unit.version).toBe(2);
+  });
+
+  it('suppresses stale live listings through the worker-facing repository job', async () => {
+    const { repository, listing } = await createOwnerContext();
+    const renewed = await repository.updateListingOperationalState({
+      ownerId: listing.ownerId,
+      listingId: listing.id,
+      expectedVersion: listing.version,
+      operation: 'renew',
+      now: new Date('2026-09-01T00:00:00.000Z'),
+      nextConfirmationDueAt: new Date('2026-09-10T00:00:00.000Z'),
+    });
+    expect(renewed.ok).toBe(true);
+
+    const suppressed = await repository.suppressStaleListings({
+      now: new Date('2026-09-11T00:00:00.000Z'),
+      dueBefore: new Date('2026-09-11T00:00:00.000Z'),
+      limit: 10,
+    });
+    expect(suppressed).toHaveLength(1);
+    expect(suppressed[0]!.status).toBe('expired');
+    expect(suppressed[0]!.freshness?.staleSuppressedAt?.toISOString()).toBe(
+      '2026-09-11T00:00:00.000Z',
+    );
+  });
+});
