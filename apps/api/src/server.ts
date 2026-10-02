@@ -10,6 +10,7 @@ import { CloudinaryMediaProvider } from './media/cloudinaryProvider.js';
 import { LocalDevelopmentMediaProvider } from './media/localDevelopmentProvider.js';
 import { MongooseMediaRepository } from './media/mongooseRepository.js';
 import { MongooseDiscoveryRepository } from './discovery/mongooseRepository.js';
+import { MongooseInteractionsRepository } from './interactions/mongooseRepository.js';
 
 const env = parseEnvironment(process.env);
 const auth =
@@ -28,6 +29,7 @@ const app = createApp(
   new MongooseMediaRepository(),
   mediaProvider,
   new MongooseDiscoveryRepository(),
+  new MongooseInteractionsRepository(),
 );
 await connectDatabase(env.MONGODB_URI);
 const server = app.listen(env.API_PORT, () =>

@@ -630,9 +630,13 @@ Saved searches are limited to 25 per seeker in service logic. Updates use optimi
 
 Indexes: unique partial `{ propertyId: 1, seekerId: 1, status: 1 }` for active requests, `{ ownerId: 1, status: 1, createdAt: -1 }`, `{ seekerId: 1, createdAt: -1 }`
 
+Phase 6 status: implemented with seeker/owner/listing references, pending/accepted/declined/cancelled status, optional bounded message, phone/exact-address sharing approval flags, timestamps, and owner/seeker indexes. DTOs expose approval flags but not phone numbers or exact address values.
+
 ### 3.14 `conversations`
 
 Indexes: unique `{ propertyId: 1, seekerId: 1, ownerId: 1 }`, `{ seekerId: 1, lastMessageAt: -1 }`, `{ ownerId: 1, lastMessageAt: -1 }`, `{ state: 1, lastMessageAt: -1 }`
+
+Phase 6 status: implemented as listing-tied seeker/owner conversations with active/ended/blocked states, contact-request linkage, last-message timestamps, and per-user read state. Socket.IO rooms/fanout are deferred.
 
 ### 3.15 `messages`
 
@@ -664,13 +668,19 @@ Indexes: unique `{ propertyId: 1, seekerId: 1, ownerId: 1 }`, `{ seekerId: 1, la
 
 Indexes: `{ conversationId: 1, createdAt: -1 }`, `{ senderId: 1, createdAt: -1 }`, `{ "moderation.flags": 1, createdAt: -1 }`, `{ "moderation.advancePaymentDemand": 1 }`, `{ retainUntil: 1 }`
 
+Phase 6 status: implemented for text, quick-question, and server-created system message types with delivered/read metadata and deterministic advance-payment demand flags. Media messages, retention jobs, legal holds, and admin report-context redaction remain later work.
+
 ### 3.16 `visitRequests`
 
 Indexes: `{ propertyId: 1, status: 1, createdAt: -1 }`, `{ seekerId: 1, status: 1, createdAt: -1 }`, `{ ownerId: 1, status: 1, finalTime: 1 }`, `{ finalTime: 1, status: 1 }`
 
+Phase 6 status: implemented with requested/proposed/final visit windows, visitor count, notes, requested/accepted/proposed/cancelled/declined/completed states, outcome capture, and participant/owner indexes. Reminder scheduling and delivery are deferred.
+
 ### 3.17 `blocks`
 
 Indexes: unique `{ blockerId: 1, blockedId: 1 }`, `{ blockedId: 1, createdAt: -1 }`
+
+Phase 6 status: implemented as unique blocker/blocked user pairs. Creating a block marks existing conversations between the pair as blocked and prevents new contact requests or message sends.
 
 ### 3.18 `reports`
 
@@ -755,6 +765,8 @@ Indexes: `{ targetType: 1, targetId: 1, status: 1 }`, `{ appellantId: 1, created
 ### 3.21 `notifications`
 
 Indexes: `{ userId: 1, createdAt: -1 }`, `{ status: 1, nextAttemptAt: 1 }`, `{ eventType: 1, createdAt: -1 }`, `{ providerId: 1 }` sparse
+
+Phase 6 status: implemented as queued notification records for contact, message, and visit events. Provider delivery IDs, retry scheduling, push templates, in-app notification center, and worker processing remain later work.
 
 ### 3.22 `supportTickets`
 

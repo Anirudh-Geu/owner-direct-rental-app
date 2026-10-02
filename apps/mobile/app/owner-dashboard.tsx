@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { router } from 'expo-router';
 import {
   ActivityIndicator,
   Pressable,
@@ -151,6 +152,25 @@ export default function OwnerDashboard() {
               {text.responseRate}: {data.metrics.responseRatePct ?? 0}%
             </Text>
           </View>
+          {data.leads?.length ? (
+            <View style={styles.card}>
+              <Text style={styles.section}>{text.leads}</Text>
+              {data.leads.map((lead) => (
+                <Pressable
+                  key={lead.propertyId}
+                  accessibilityRole="button"
+                  onPress={() => router.push('/conversations' as never)}
+                  style={styles.leadRow}
+                >
+                  <Text style={styles.cardTitle}>{lead.title ?? lead.propertyId}</Text>
+                  <Text style={styles.muted}>
+                    {text.contactRequests}: {lead.contactRequests} · {text.visitRequests}:{' '}
+                    {lead.visitRequests} · {text.unreadMessages}: {lead.unreadMessages}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
           <Text style={styles.section}>{text.listings}</Text>
           {data.listings.length === 0 && <Text style={styles.muted}>{text.noListings}</Text>}
           {data.listings.map((listing) => (
@@ -327,4 +347,10 @@ const styles = StyleSheet.create({
   feedback: { borderRadius: theme.radius.sm, fontSize: 14, padding: theme.spacing.md },
   error: { backgroundColor: '#FEF3F2', color: theme.colors.danger },
   success: { backgroundColor: '#ECFDF3', color: '#067647' },
+  leadRow: {
+    borderTopColor: theme.colors.border,
+    borderTopWidth: 1,
+    gap: theme.spacing.xs,
+    paddingTop: theme.spacing.sm,
+  },
 });

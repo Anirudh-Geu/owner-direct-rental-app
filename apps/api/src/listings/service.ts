@@ -4,6 +4,7 @@ import {
   getMissingListingRequiredFields,
   type AutomatedListingCheckProvider,
   type OwnerDashboardResponse,
+  type OwnerLeadSummaryDto,
   type OwnerInventoryUnitCreateRequest,
   type OwnerInventoryUnitDto,
   type OwnerInventoryUnitPatchRequest,
@@ -33,12 +34,17 @@ import { classifyListingEdit } from './editClassification.js';
 
 const availabilityConfirmationWindowMs = 14 * 24 * 60 * 60 * 1000;
 
+export interface OwnerLeadSummaryProvider {
+  ownerLeadSummaries(ownerId: string, listings: StoredListing[]): Promise<OwnerLeadSummaryDto[]>;
+}
+
 export class ListingService {
   constructor(
     private readonly repository: ListingRepository,
     private readonly media: MediaRepository,
     private readonly env: Environment,
     private readonly checkProvider: AutomatedListingCheckProvider = new DeterministicAutomatedListingCheckProvider(),
+    private readonly leadSummaryProvider?: OwnerLeadSummaryProvider,
   ) {}
 
   async createDraft(
@@ -74,6 +80,9 @@ export class ListingService {
 
   async getOwnerDashboard(user: AuthenticatedUser): Promise<OwnerDashboardResponse> {
     const listings = await this.repository.listListingsForOwner(user.id);
+    const leads = this.leadSummaryProvider
+      ? await this.leadSummaryProvider.ownerLeadSummaries(user.id, listings)
+      : [];
     const totals = {
       live: listings.filter((listing) => listing.status === 'live').length,
       paused: listings.filter((listing) => listing.status === 'paused').length,
@@ -89,10 +98,11 @@ export class ListingService {
         activeListings: totals.live,
         totalViews: 0,
         totalFavorites: 0,
-        contactRequests: 0,
-        visitRequests: 0,
+        contactRequests: leads.reduce((sum, lead) => sum + lead.contactRequests, 0),
+        visitRequests: leads.reduce((sum, lead) => sum + lead.visitRequests, 0),
       },
       listings: listings.map(toOwnerListingDto),
+      leads,
     };
   }
 

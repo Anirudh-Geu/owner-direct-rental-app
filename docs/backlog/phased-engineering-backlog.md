@@ -161,6 +161,8 @@ Exit criteria:
 - Socket authorization and blocked-user tests pass.
 - Notification delivery and retry behavior are observable.
 
+Phase 6 status note: REST-first contact requests, listing-tied conversations/messages, quick questions, visit requests/decisions/outcomes, blocks, notification records, and owner lead metrics are implemented. Mobile property detail now exposes contact/chat/visit entry points, chat screens, visit request form, and owner lead summaries. Safety warnings are surfaced from configuration. Remaining Phase 6+/later work includes production Socket.IO fanout, push/in-app notification delivery workers and permission UX, saved-search alert delivery, owner mobile visit-decision screens beyond lead entry points, block/report entry points from every surface, response-rate ranking inputs, and full reports/appeals/support operations.
+
 ## Phase 7 Trust, Fraud, Reports, Appeals, Support, Admin Operations
 
 Dependencies: Phases 3 and 6.

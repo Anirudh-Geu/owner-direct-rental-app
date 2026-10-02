@@ -20,7 +20,7 @@ import { AppError } from '../errors.js';
 import { authenticate, requireAgeDeclaration, requirePermission } from '../middleware/auth.js';
 import type { MediaRepository } from '../media/repository.js';
 import type { ListingRepository } from './repository.js';
-import { ListingService } from './service.js';
+import { ListingService, type OwnerLeadSummaryProvider } from './service.js';
 
 const listingRateLimit = rateLimit({
   windowMs: 60_000,
@@ -35,9 +35,16 @@ export const createListingRouter = (
   sessions: SessionService,
   repository: ListingRepository,
   mediaRepository: MediaRepository,
+  leadSummaryProvider?: OwnerLeadSummaryProvider,
 ) => {
   const router = Router();
-  const service = new ListingService(repository, mediaRepository, env);
+  const service = new ListingService(
+    repository,
+    mediaRepository,
+    env,
+    undefined,
+    leadSummaryProvider,
+  );
   const auth = authenticate(provider, sessions);
   const publisherGate = [
     auth,

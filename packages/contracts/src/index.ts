@@ -792,6 +792,7 @@ export const PublicListingDtoSchema = z
       .max(40)
       .optional(),
     coverPhoto: z.lazy(() => PublicMediaDtoSchema).optional(),
+    safetyWarning: z.string().min(1).max(500).optional(),
     liveAt: z.string().datetime().optional(),
     version: z.number().int().min(1),
     updatedAt: z.string().datetime(),
@@ -901,9 +902,335 @@ export const OwnerDashboardResponseSchema = z
       })
       .strict(),
     listings: z.array(OwnerListingDtoSchema),
+    leads: z
+      .array(z.lazy(() => OwnerLeadSummaryDtoSchema))
+      .max(50)
+      .optional(),
   })
   .strict();
 export type OwnerDashboardResponse = z.infer<typeof OwnerDashboardResponseSchema>;
+
+export const contactRequestStatuses = ['pending', 'accepted', 'declined', 'cancelled'] as const;
+export const ContactRequestStatusSchema = z.enum(contactRequestStatuses);
+export type ContactRequestStatus = z.infer<typeof ContactRequestStatusSchema>;
+
+export const ContactRequestCreateRequestSchema = z
+  .object({
+    propertyId: z.string().min(1),
+    message: z.string().trim().min(1).max(500).optional(),
+    requestPhoneReveal: z.boolean().default(false),
+  })
+  .strict();
+export type ContactRequestCreateRequest = z.infer<typeof ContactRequestCreateRequestSchema>;
+
+export const ContactRequestAcceptRequestSchema = z
+  .object({
+    sharePhone: z.boolean().default(false),
+    shareExactAddress: z.boolean().default(false),
+    responseMessage: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+export type ContactRequestAcceptRequest = z.infer<typeof ContactRequestAcceptRequestSchema>;
+
+export const ContactRequestDeclineRequestSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(300),
+  })
+  .strict();
+export type ContactRequestDeclineRequest = z.infer<typeof ContactRequestDeclineRequestSchema>;
+
+export const ContactRequestDtoSchema = z
+  .object({
+    id: z.string(),
+    propertyId: z.string(),
+    seekerId: z.string(),
+    ownerId: z.string(),
+    status: ContactRequestStatusSchema,
+    message: z.string().max(500).optional(),
+    requestPhoneReveal: z.boolean(),
+    phoneRevealApproved: z.boolean(),
+    exactAddressShared: z.boolean(),
+    safetyWarning: z.string().min(1).max(500),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+    decidedAt: z.string().datetime().optional(),
+  })
+  .strict();
+export type ContactRequestDto = z.infer<typeof ContactRequestDtoSchema>;
+
+export const conversationStates = ['active', 'ended', 'blocked'] as const;
+export const ConversationStateSchema = z.enum(conversationStates);
+export type ConversationState = z.infer<typeof ConversationStateSchema>;
+
+export const quickQuestionKeys = [
+  'publisher_role_confirm',
+  'brokerage_confirm',
+  'availability_confirm',
+  'complete_monthly_cost',
+  'visit_request',
+  'exact_location_request',
+] as const;
+export const QuickQuestionKeySchema = z.enum(quickQuestionKeys);
+export type QuickQuestionKey = z.infer<typeof QuickQuestionKeySchema>;
+
+export const messageTypes = ['text', 'quick_question', 'system'] as const;
+export const MessageTypeSchema = z.enum(messageTypes);
+export type MessageType = z.infer<typeof MessageTypeSchema>;
+
+export const ConversationCreateRequestSchema = z
+  .object({
+    propertyId: z.string().min(1),
+    initialMessage: z.string().trim().min(1).max(1000).optional(),
+  })
+  .strict();
+export type ConversationCreateRequest = z.infer<typeof ConversationCreateRequestSchema>;
+
+export const MessageCreateRequestSchema = z
+  .object({
+    type: MessageTypeSchema,
+    text: z.string().trim().min(1).max(1000).optional(),
+    quickQuestionKey: QuickQuestionKeySchema.optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.type === 'text' && !value.text) {
+      context.addIssue({ code: 'custom', path: ['text'], message: 'Text is required' });
+    }
+    if (value.type === 'quick_question' && !value.quickQuestionKey) {
+      context.addIssue({
+        code: 'custom',
+        path: ['quickQuestionKey'],
+        message: 'Quick question is required',
+      });
+    }
+    if (value.type === 'system') {
+      context.addIssue({
+        code: 'custom',
+        path: ['type'],
+        message: 'System messages are server-created',
+      });
+    }
+  });
+export type MessageCreateRequest = z.infer<typeof MessageCreateRequestSchema>;
+
+export const MessageReadRequestSchema = z.object({ lastReadMessageId: z.string().min(1) }).strict();
+export type MessageReadRequest = z.infer<typeof MessageReadRequestSchema>;
+
+export const ConversationEndRequestSchema = z
+  .object({ reason: z.string().trim().min(1).max(300) })
+  .strict();
+export type ConversationEndRequest = z.infer<typeof ConversationEndRequestSchema>;
+
+export const MessageDtoSchema = z
+  .object({
+    id: z.string(),
+    conversationId: z.string(),
+    senderId: z.string(),
+    type: MessageTypeSchema,
+    text: z.string().max(1000).optional(),
+    quickQuestionKey: QuickQuestionKeySchema.optional(),
+    advancePaymentDemand: z.boolean(),
+    deliveredAt: z.string().datetime().optional(),
+    readBy: z.array(z.object({ userId: z.string(), readAt: z.string().datetime() }).strict()),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type MessageDto = z.infer<typeof MessageDtoSchema>;
+
+export const ConversationDtoSchema = z
+  .object({
+    id: z.string(),
+    propertyId: z.string(),
+    seekerId: z.string(),
+    ownerId: z.string(),
+    state: ConversationStateSchema,
+    contactRequestId: z.string().optional(),
+    lastMessageAt: z.string().datetime().optional(),
+    lastReadMessageId: z.string().optional(),
+    unreadCount: z.number().int().min(0),
+    safetyWarning: z.string().min(1).max(500),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+  })
+  .strict();
+export type ConversationDto = z.infer<typeof ConversationDtoSchema>;
+
+export const ConversationListQuerySchema = z
+  .object({
+    cursor: z.string().trim().min(1).max(600).optional(),
+    state: ConversationStateSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .strict();
+export type ConversationListQuery = z.infer<typeof ConversationListQuerySchema>;
+
+export const MessageListQuerySchema = z
+  .object({
+    cursor: z.string().trim().min(1).max(600).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(30),
+  })
+  .strict();
+export type MessageListQuery = z.infer<typeof MessageListQuerySchema>;
+
+export const ConversationListResponseSchema = z
+  .object({ results: z.array(ConversationDtoSchema), nextCursor: z.string().optional() })
+  .strict();
+export type ConversationListResponse = z.infer<typeof ConversationListResponseSchema>;
+
+export const MessageListResponseSchema = z
+  .object({ messages: z.array(MessageDtoSchema), nextCursor: z.string().optional() })
+  .strict();
+export type MessageListResponse = z.infer<typeof MessageListResponseSchema>;
+
+export const BlockCreateRequestSchema = z
+  .object({
+    blockedUserId: z.string().min(1),
+    reason: z.string().trim().max(300).optional(),
+  })
+  .strict();
+export type BlockCreateRequest = z.infer<typeof BlockCreateRequestSchema>;
+
+export const BlockDtoSchema = z
+  .object({
+    id: z.string(),
+    blockerId: z.string(),
+    blockedUserId: z.string(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type BlockDto = z.infer<typeof BlockDtoSchema>;
+
+export const visitRequestStatuses = [
+  'requested',
+  'accepted',
+  'proposed',
+  'cancelled',
+  'declined',
+  'completed',
+] as const;
+export const VisitRequestStatusSchema = z.enum(visitRequestStatuses);
+export type VisitRequestStatus = z.infer<typeof VisitRequestStatusSchema>;
+
+export const VisitWindowSchema = z
+  .object({
+    startsAt: z.string().datetime(),
+    endsAt: z.string().datetime(),
+  })
+  .strict()
+  .refine((value) => Date.parse(value.endsAt) > Date.parse(value.startsAt), {
+    message: 'Visit window must end after it starts',
+    path: ['endsAt'],
+  });
+export type VisitWindow = z.infer<typeof VisitWindowSchema>;
+
+export const VisitRequestCreateRequestSchema = z
+  .object({
+    propertyId: z.string().min(1),
+    dateWindows: z.array(VisitWindowSchema).min(1).max(3),
+    visitorCount: z.number().int().min(1).max(8),
+    note: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type VisitRequestCreateRequest = z.infer<typeof VisitRequestCreateRequestSchema>;
+
+export const VisitAcceptRequestSchema = z.object({ finalTime: VisitWindowSchema }).strict();
+export type VisitAcceptRequest = z.infer<typeof VisitAcceptRequestSchema>;
+
+export const VisitProposeRequestSchema = z
+  .object({
+    proposedWindows: z.array(VisitWindowSchema).min(1).max(3),
+    note: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type VisitProposeRequest = z.infer<typeof VisitProposeRequestSchema>;
+
+export const VisitCancelRequestSchema = z
+  .object({ reason: z.string().trim().min(1).max(300) })
+  .strict();
+export type VisitCancelRequest = z.infer<typeof VisitCancelRequestSchema>;
+
+export const VisitCompleteRequestSchema = z.object({ completedAt: z.string().datetime() }).strict();
+export type VisitCompleteRequest = z.infer<typeof VisitCompleteRequestSchema>;
+
+export const VisitOutcomeSchema = z.enum([
+  'unsuitable',
+  'considering',
+  'applied',
+  'moved_in',
+  'safety_issue',
+]);
+export type VisitOutcome = z.infer<typeof VisitOutcomeSchema>;
+
+export const VisitOutcomeRequestSchema = z
+  .object({
+    outcome: VisitOutcomeSchema,
+    note: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type VisitOutcomeRequest = z.infer<typeof VisitOutcomeRequestSchema>;
+
+export const VisitDtoSchema = z
+  .object({
+    id: z.string(),
+    propertyId: z.string(),
+    seekerId: z.string(),
+    ownerId: z.string(),
+    status: VisitRequestStatusSchema,
+    requestedWindows: z.array(VisitWindowSchema),
+    proposedWindows: z.array(VisitWindowSchema).optional(),
+    finalTime: VisitWindowSchema.optional(),
+    visitorCount: z.number().int().min(1).max(8),
+    note: z.string().max(500).optional(),
+    cancellationReason: z.string().max(300).optional(),
+    outcome: VisitOutcomeSchema.optional(),
+    safetyWarning: z.string().min(1).max(500),
+    createdAt: z.string().datetime(),
+    updatedAt: z.string().datetime(),
+    decidedAt: z.string().datetime().optional(),
+    completedAt: z.string().datetime().optional(),
+  })
+  .strict();
+export type VisitDto = z.infer<typeof VisitDtoSchema>;
+
+export const notificationTypes = [
+  'contact_request_created',
+  'contact_request_accepted',
+  'contact_request_declined',
+  'message_received',
+  'visit_requested',
+  'visit_accepted',
+  'visit_proposed',
+  'visit_cancelled',
+  'visit_completed',
+] as const;
+export const NotificationTypeSchema = z.enum(notificationTypes);
+export type NotificationType = z.infer<typeof NotificationTypeSchema>;
+
+export const NotificationDtoSchema = z
+  .object({
+    id: z.string(),
+    userId: z.string(),
+    eventType: NotificationTypeSchema,
+    status: z.enum(['queued', 'delivered', 'failed']),
+    relatedId: z.string().optional(),
+    createdAt: z.string().datetime(),
+  })
+  .strict();
+export type NotificationDto = z.infer<typeof NotificationDtoSchema>;
+
+export const OwnerLeadSummaryDtoSchema = z
+  .object({
+    propertyId: z.string(),
+    title: z.string().optional(),
+    contactRequests: z.number().int().min(0),
+    pendingContactRequests: z.number().int().min(0),
+    visitRequests: z.number().int().min(0),
+    upcomingVisits: z.number().int().min(0),
+    unreadMessages: z.number().int().min(0),
+    lastActivityAt: z.string().datetime().optional(),
+  })
+  .strict();
+export type OwnerLeadSummaryDto = z.infer<typeof OwnerLeadSummaryDtoSchema>;
 
 export const OwnerInventoryListResponseSchema = z
   .object({ results: z.array(OwnerInventoryUnitDtoSchema) })
