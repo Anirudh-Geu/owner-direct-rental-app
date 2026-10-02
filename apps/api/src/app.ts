@@ -25,6 +25,10 @@ import { createMediaRouter } from './media/routes.js';
 import type { DiscoveryRepository } from './discovery/repository.js';
 import { InMemoryDiscoveryRepository } from './discovery/memoryRepository.js';
 import { createDiscoveryRouter } from './discovery/routes.js';
+import type { InteractionsRepository } from './interactions/repository.js';
+import { InMemoryInteractionsRepository } from './interactions/memoryRepository.js';
+import { createInteractionsRouter } from './interactions/routes.js';
+import { InteractionsService } from './interactions/service.js';
 
 export const createApp = (
   env: Environment,
@@ -37,9 +41,15 @@ export const createApp = (
     maxBytes: env.MEDIA_MAX_BYTES,
   }),
   discoveryRepository: DiscoveryRepository = new InMemoryDiscoveryRepository(),
+  interactionsRepository: InteractionsRepository = new InMemoryInteractionsRepository(),
 ) => {
   const app = express();
   const sessions = new SessionService(repository, env);
+  const interactionsService = new InteractionsService(
+    listingRepository,
+    interactionsRepository,
+    env,
+  );
   app.disable('x-powered-by');
   app.use(
     correlationId,
@@ -83,6 +93,7 @@ export const createApp = (
   );
   router.use(
     createDiscoveryRouter(
+      env,
       auth,
       sessions,
       listingRepository,
@@ -91,7 +102,19 @@ export const createApp = (
       discoveryRepository,
     ),
   );
-  router.use(createListingRouter(env, auth, sessions, listingRepository, mediaRepository));
+  router.use(
+    createInteractionsRouter(env, auth, sessions, listingRepository, interactionsRepository),
+  );
+  router.use(
+    createListingRouter(
+      env,
+      auth,
+      sessions,
+      listingRepository,
+      mediaRepository,
+      interactionsService,
+    ),
+  );
   router.use(
     createMediaRouter(env, auth, sessions, listingRepository, mediaRepository, mediaProvider),
   );

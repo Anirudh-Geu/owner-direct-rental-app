@@ -106,6 +106,8 @@ Acceptance criteria:
 - Phone/exact address remain masked until owner acceptance or explicit share.
 - Blocked users cannot request contact.
 
+Phase 6 status: contact request APIs and mobile property-detail entry points are implemented. Requests require seeker sign-in, age declaration, live listing visibility, non-owner interaction, and no active block. Duplicate active contact requests are rejected. Acceptance can approve phone/exact-address sharing as flags, but Phase 6 does not expose actual phone or exact-address values in DTOs.
+
 ### US-010 Chat about a listing
 
 As a seeker, I want listing-tied chat so that context is clear and safer.
@@ -118,6 +120,8 @@ Acceptance criteria:
 - Advance-payment demands in chat generate automated risk signals.
 - Reports/blocks immediately affect messaging.
 
+Phase 6 status: listing-tied REST conversations and messages are implemented with participant checks, quick-question keys, read/delivered metadata, blocked-state enforcement, and deterministic advance-payment demand flags. Mobile conversation list/detail screens and localized quick questions are implemented. Socket.IO fanout, media messages, and report entry points remain later work.
+
 ### US-011 Schedule a visit
 
 As a seeker, I want to request visit windows so that I can arrange inspection.
@@ -128,6 +132,8 @@ Acceptance criteria:
 - Owner can accept, propose, or decline.
 - Accepted visits trigger acceptance, 24-hour, and 2-hour reminders.
 - Post-visit outcome is collected.
+
+Phase 6 status: visit request create, owner accept/propose, participant cancel/complete, and outcome APIs are implemented, with valid date windows, visitor counts, blocked-user checks, and required idempotency keys for visit decisions. Mobile has a seeker visit-request form. Reminder delivery and richer owner visit-decision mobile screens remain later work.
 
 ### US-012 Delete account
 
@@ -203,6 +209,8 @@ Acceptance criteria:
 - Owner can accept/decline contact and accept/propose/decline visits.
 - Response metrics update.
 - No-response patterns can affect ranking.
+
+Phase 6 status: owner dashboard metrics now count real contact requests, visit requests, and unread lead messages, with per-listing lead summaries. Mobile shows lead summaries and links to conversations. Response-rate calculation, ranking effects, and full owner lead inbox workflows remain later work.
 
 ### US-018 Mark rented and republish
 

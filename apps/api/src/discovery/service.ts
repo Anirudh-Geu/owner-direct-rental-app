@@ -22,6 +22,7 @@ import {
   type SavedSearchCreateRequest,
   type SavedSearchPatchRequest,
 } from '@rental/contracts';
+import type { Environment } from '@rental/config';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
 import type { ListingRepository, StoredListing } from '../listings/repository.js';
@@ -38,6 +39,7 @@ const savedSearchLimit = 25;
 
 export class DiscoveryService {
   constructor(
+    private readonly env: Environment,
     private readonly listings: ListingRepository,
     private readonly media: MediaRepository,
     private readonly mediaProvider: MediaProvider,
@@ -57,7 +59,7 @@ export class DiscoveryService {
     if (!listing) throw new AppError(404, 'NOT_FOUND', 'Listing was not found');
     const media = await this.publicMediaFor(listing);
     return PublicListingDetailResponseSchema.parse({
-      listing: toPublicListingDto(listing, media, true),
+      listing: toPublicListingDto(listing, media, true, this.env.SAFETY_WARNING_TEXT),
     });
   }
 
@@ -214,6 +216,7 @@ export const toPublicListingDto = (
   listing: StoredListing,
   media: PublicMediaDto[],
   includeAllMedia: boolean,
+  safetyWarning?: string,
 ): PublicListingDto => {
   const draft = listing.draft;
   const address = draft.location?.address;
@@ -253,6 +256,7 @@ export const toPublicListingDto = (
       : {}),
     ...(publicFreshnessStatus(listing) ? { freshnessStatus: publicFreshnessStatus(listing) } : {}),
     ...(includeAllMedia ? { media } : {}),
+    ...(safetyWarning ? { safetyWarning } : {}),
     ...(cover ? { coverPhoto: cover } : {}),
     ...(listing.liveAt ? { liveAt: listing.liveAt.toISOString() } : {}),
     version: listing.version,

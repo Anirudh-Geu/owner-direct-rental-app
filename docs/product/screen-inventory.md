@@ -63,6 +63,8 @@ Phase 4 implementation note: mobile listing detail now shows the ordered photo g
 | Visit outcome     | Record result              | Unsuitable/considering/applied/moved in/safety issue | Required after complete                                           |
 | Block/report user | Safety action              | Block, report                                        | Immediate prevention confirmation                                 |
 
+Phase 6 implementation note: mobile property detail now exposes request-contact, chat, and schedule-visit entry points. Conversation list/detail, localized quick questions, message send/read, safety-warning display, and a seeker visit-request form are implemented. Owner visit-decision screens, push notification permission UX, report/block entry points from every mobile surface, and real-time Socket.IO updates remain later work.
+
 ### 1.5 Owner and PG Manager
 
 | Screen                | Purpose                                         | Primary actions                                                                             | Required states                                                                                      |
@@ -82,6 +84,8 @@ Phase 4 implementation note: mobile listing detail now shows the ordered photo g
 | Listing insights      | Basic performance                               | View views/favorites/contacts/visits                                                        | Loading, low data                                                                                    |
 
 Phase 5 implementation note: mobile now includes an Owner dashboard entry for owner/PG-manager roles. The dashboard shows listing status counts, a leads metrics shell, operational actions for pause/renew/mark rented/republish, and basic PG/shared bed availability updates through version-checked API calls. Real contact/chat/visit lead inboxes, response-rate calculation, notifications, listing insights from real traffic, and advanced inventory management remain later phases.
+
+Phase 6 implementation note: owner dashboard metrics now reflect real contact and visit records, and the mobile dashboard shows per-listing lead summaries with unread message counts and conversation entry. Response-rate calculation, visit decision screens, notification reminders, and ranking changes from owner metrics remain later work.
 
 ### 1.6 Account and Support
 

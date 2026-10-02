@@ -327,6 +327,8 @@ Public listing media contracts shall reject video upload in the first public rel
 
 ## 6. Contact, Chat, Blocks, and Visits
 
+Phase 6 implements these flows as REST-first APIs. Notification records are persisted for contact, chat, and visit events, but production push/in-app delivery workers and Socket.IO fanout remain deferred. All Phase 6 DTOs keep phone numbers and exact addresses out of responses; contact acceptance stores only bounded share-approval flags.
+
 | Method | Path                            | Auth              | Request                                            | Response                            |
 | ------ | ------------------------------- | ----------------- | -------------------------------------------------- | ----------------------------------- |
 | POST   | `/contact-requests`             | Seeker            | `{ propertyId, message?, requestPhoneReveal? }`    | `{ contactRequest, conversation? }` |
@@ -358,6 +360,8 @@ Quick question keys are: `publisher_role_confirm`, `brokerage_confirm`, `availab
 - Can you share the exact location?
 
 The property detail, chat, and visit APIs must include the configured safety warning text for display: "Never pay rent, deposit, token money or booking charges before inspecting the property and confirming the person's authority."
+
+Visit decision endpoints (`accept`, `propose`, `cancel`, `complete`, and `outcome`) require `Idempotency-Key`. Phase 6 validates the key and constrains state transitions; durable replay storage for visit decisions can be hardened with the future notification/worker retry layer if external side effects are added.
 
 ## 7. Trust, Reports, Support, Privacy
 

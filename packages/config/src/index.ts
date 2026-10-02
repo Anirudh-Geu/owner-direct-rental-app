@@ -5,6 +5,9 @@ export const publisherDeclarationDefinitions = {
   [currentPublisherDeclaration.version]: currentPublisherDeclaration.text,
 } as const;
 
+export const defaultSafetyWarning =
+  "Never pay rent, deposit, token money or booking charges before inspecting the property and confirming the person's authority.";
+
 const booleanString = z.enum(['true', 'false']).transform((v) => v === 'true');
 const csv = z
   .string()
@@ -43,6 +46,7 @@ export const environmentSchema = z
       .string()
       .min(1)
       .default(publisherDeclarationDefinitions['listing-declaration-2026-09-17']),
+    SAFETY_WARNING_TEXT: z.string().min(1).max(500).default(defaultSafetyWarning),
     LISTING_FINGERPRINT_PEPPER: z.string().optional(),
     ACCOUNT_DELETION_RETENTION_DAYS: z.coerce.number().int().min(1).max(30).default(30),
     OTP_WINDOW_MS: z.coerce.number().positive().default(600000),
@@ -100,10 +104,7 @@ export const environmentSchema = z
         path: ['LISTING_DECLARATION_VERSION'],
       });
     }
-    if (
-      (v.APP_ENV === 'production' || v.APP_ENV === 'staging') &&
-      !v.LISTING_FINGERPRINT_PEPPER
-    ) {
+    if ((v.APP_ENV === 'production' || v.APP_ENV === 'staging') && !v.LISTING_FINGERPRINT_PEPPER) {
       ctx.addIssue({
         code: 'custom',
         message: 'LISTING_FINGERPRINT_PEPPER is required in staging and production',

@@ -338,6 +338,11 @@ function Settings({
         busy={busy}
         onPress={() => router.push('/saved-searches' as never)}
       />
+      <PrimaryButton
+        title={translations[user.language].interaction.conversations}
+        busy={busy}
+        onPress={() => router.push('/conversations' as never)}
+      />
       <View style={styles.row}>
         {roles.map((item) => (
           <Pressable

@@ -7,6 +7,7 @@ import {
   SavedSearchCreateRequestSchema,
   SavedSearchPatchRequestSchema,
 } from '@rental/contracts';
+import type { Environment } from '@rental/config';
 import type { AuthenticationProvider } from '../auth/provider.js';
 import type { SessionService } from '../auth/sessionService.js';
 import { authenticate } from '../middleware/auth.js';
@@ -38,6 +39,7 @@ const favoriteListQuerySchema = z
   .strict();
 
 export const createDiscoveryRouter = (
+  env: Environment,
   authProvider: AuthenticationProvider,
   sessions: SessionService,
   listings: ListingRepository,
@@ -46,7 +48,7 @@ export const createDiscoveryRouter = (
   discovery: DiscoveryRepository,
 ) => {
   const router = Router();
-  const service = new DiscoveryService(listings, media, mediaProvider, discovery);
+  const service = new DiscoveryService(env, listings, media, mediaProvider, discovery);
   const auth = authenticate(authProvider, sessions);
 
   router.get('/listings/discover', publicDiscoveryRateLimit, async (req, res, next) => {
@@ -100,23 +102,33 @@ export const createDiscoveryRouter = (
     }
   });
 
-  router.post('/me/favorites/:listingId', seekerDiscoveryRateLimit, auth, async (req, res, next) => {
-    try {
-      const data = await service.addFavorite(req.user!, routeParam(req.params.listingId));
-      res.status(201).json({ ok: true, data, meta: { correlationId: req.correlationId } });
-    } catch (error) {
-      next(error);
-    }
-  });
+  router.post(
+    '/me/favorites/:listingId',
+    seekerDiscoveryRateLimit,
+    auth,
+    async (req, res, next) => {
+      try {
+        const data = await service.addFavorite(req.user!, routeParam(req.params.listingId));
+        res.status(201).json({ ok: true, data, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
-  router.delete('/me/favorites/:listingId', seekerDiscoveryRateLimit, auth, async (req, res, next) => {
-    try {
-      const data = await service.removeFavorite(req.user!, routeParam(req.params.listingId));
-      res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
-    } catch (error) {
-      next(error);
-    }
-  });
+  router.delete(
+    '/me/favorites/:listingId',
+    seekerDiscoveryRateLimit,
+    auth,
+    async (req, res, next) => {
+      try {
+        const data = await service.removeFavorite(req.user!, routeParam(req.params.listingId));
+        res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   router.get('/me/favorites', seekerDiscoveryRateLimit, auth, async (req, res, next) => {
     try {
@@ -160,14 +172,19 @@ export const createDiscoveryRouter = (
     }
   });
 
-  router.delete('/me/saved-searches/:id', seekerDiscoveryRateLimit, auth, async (req, res, next) => {
-    try {
-      const data = await service.deleteSavedSearch(req.user!, routeParam(req.params.id));
-      res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
-    } catch (error) {
-      next(error);
-    }
-  });
+  router.delete(
+    '/me/saved-searches/:id',
+    seekerDiscoveryRateLimit,
+    auth,
+    async (req, res, next) => {
+      try {
+        const data = await service.deleteSavedSearch(req.user!, routeParam(req.params.id));
+        res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
 
   return router;
 };
