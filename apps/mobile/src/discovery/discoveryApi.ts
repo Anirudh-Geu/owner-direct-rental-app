@@ -46,10 +46,13 @@ export const getMapListings = (
     radiusKm?: number;
     limit?: number;
   } = {},
-) =>
-  apiFetch<PublicMapResponse>(`/listings/map${queryString(filters)}`, {
+) => {
+  const { q, ...mapFilters } = filters;
+  void q;
+  return apiFetch<PublicMapResponse>(`/listings/map${queryString(mapFilters)}`, {
     method: 'GET',
   }).then((data) => data.results);
+};
 
 export const addFavorite = (token: string, listingId: string) =>
   apiFetch<{ favorite: FavoriteListingDto }>(`/me/favorites/${encodeURIComponent(listingId)}`, {
@@ -100,23 +103,33 @@ export const rentLabel = (listing: Pick<PublicListingDto, 'cost'>) =>
     ? 'Rent on request'
     : `₹${listing.cost.baseRentRupees.toLocaleString('en-IN')}/mo`;
 
-export const locationLabel = (
-  listing: Pick<PublicListingDto, 'location'> | PublicMapPointDto,
-) => {
+export const locationLabel = (listing: Pick<PublicListingDto, 'location'> | PublicMapPointDto) => {
   const location = 'listingId' in listing ? listing.location : listing.location;
-  return [location.publicLocationLabel, location.locality, location.city].filter(Boolean).join(', ');
+  return [location.publicLocationLabel, location.locality, location.city]
+    .filter(Boolean)
+    .join(', ');
 };
 
 const queryString = (input: Record<string, unknown>) => {
   const params = new URLSearchParams();
   Object.entries(input).forEach(([key, value]) => {
-    if (value === undefined || value === null || value === '') return;
+    if (isEmptyOptionalQueryValue(key, value)) return;
     if (Array.isArray(value)) {
-      value.forEach((item) => params.append(key, String(item)));
+      value.forEach((item) => {
+        if (!isEmptyOptionalQueryValue(key, item)) params.append(key, String(item));
+      });
       return;
     }
     params.set(key, String(value));
   });
   const encoded = params.toString();
   return encoded ? `?${encoded}` : '';
+};
+
+const isEmptyOptionalQueryValue = (key: string, value: unknown) => {
+  if (value === undefined || value === null) return true;
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return key === 'category' && trimmed.toLowerCase() === 'all';
 };

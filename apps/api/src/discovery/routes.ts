@@ -53,7 +53,7 @@ export const createDiscoveryRouter = (
 
   router.get('/listings/discover', publicDiscoveryRateLimit, async (req, res, next) => {
     try {
-      const input = PublicListingQuerySchema.parse(req.query);
+      const input = PublicListingQuerySchema.parse(normalizePublicQuery(req.query));
       const data = await service.discover(input);
       res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
     } catch (error) {
@@ -64,7 +64,7 @@ export const createDiscoveryRouter = (
   router.get('/listings/search', publicDiscoveryRateLimit, async (req, res, next) => {
     try {
       const input = PublicListingQuerySchema.parse({
-        ...req.query,
+        ...normalizePublicQuery(req.query),
         ...(!('sort' in req.query) && 'q' in req.query ? { sort: 'relevance' } : {}),
       });
       const data = await service.search(input);
@@ -76,7 +76,7 @@ export const createDiscoveryRouter = (
 
   router.get('/listings/map', publicDiscoveryRateLimit, async (req, res, next) => {
     try {
-      const input = PublicMapQuerySchema.parse(req.query);
+      const input = PublicMapQuerySchema.parse(normalizePublicQuery(req.query));
       const data = await service.map(input);
       res.json({ ok: true, data, meta: { correlationId: req.correlationId } });
     } catch (error) {
@@ -191,3 +191,25 @@ export const createDiscoveryRouter = (
 
 const routeParam = (value: string | string[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? '';
+
+const normalizePublicQuery = (query: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(query).flatMap(([key, value]) => {
+      const normalized = normalizePublicQueryValue(key, value);
+      return normalized === undefined ? [] : [[key, normalized]];
+    }),
+  );
+
+const normalizePublicQueryValue = (key: string, value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    const items = value
+      .map((item) => normalizePublicQueryValue(key, item))
+      .filter((item) => item !== undefined);
+    return items.length ? items : undefined;
+  }
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (key === 'category' && trimmed.toLowerCase() === 'all') return undefined;
+  return value;
+};
