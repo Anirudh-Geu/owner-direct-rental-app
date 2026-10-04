@@ -1,9 +1,13 @@
 import {
   FavoriteListingDtoSchema,
+  PublicCostDtoSchema,
+  PublicListingDetailsDtoSchema,
   PublicListingDetailResponseSchema,
   PublicListingDtoSchema,
   PublicListingListResponseSchema,
   PublicListingMediaResponseSchema,
+  PublicListingPoliciesDtoSchema,
+  PublicLocationDtoSchema,
   PublicMapPointDtoSchema,
   PublicMapResponseSchema,
   PublicMediaDtoSchema,
@@ -23,6 +27,7 @@ import {
   type SavedSearchPatchRequest,
 } from '@rental/contracts';
 import type { Environment } from '@rental/config';
+import type { ZodType } from 'zod';
 import { AppError } from '../errors.js';
 import type { AuthenticatedUser } from '../types.js';
 import type { ListingRepository, StoredListing } from '../listings/repository.js';
@@ -76,7 +81,10 @@ export class DiscoveryService {
   async map(input: PublicMapQuery) {
     const listings = await this.withSafeCursor(() => this.listings.listPublicMapListings(input));
     return PublicMapResponseSchema.parse({
-      results: listings.map(toPublicMapPointDto),
+      results: listings.flatMap((listing) => {
+        const point = toPublicMapPointDto(listing);
+        return point ? [point] : [];
+      }),
       appliedFilters: normalizeFilters(input),
     });
   }
@@ -219,7 +227,6 @@ export const toPublicListingDto = (
   safetyWarning?: string,
 ): PublicListingDto => {
   const draft = listing.draft;
-  const address = draft.location?.address;
   const cover = coverPhoto(media);
   const dto: PublicListingDto = {
     id: listing.id,
@@ -227,22 +234,7 @@ export const toPublicListingDto = (
     status: 'live',
     ...(draft.title ? { title: draft.title } : {}),
     ...(draft.description ? { description: redactContactText(draft.description) } : {}),
-    location: {
-      ...(address?.city ? { city: address.city } : {}),
-      ...(address?.locality ? { locality: address.locality } : {}),
-      ...(address?.state ? { state: address.state } : {}),
-      ...(draft.location?.publicLocationLabel
-        ? { publicLocationLabel: draft.location.publicLocationLabel }
-        : {}),
-      ...(draft.location?.approximateGeo
-        ? {
-            approximateGeo: {
-              latitude: draft.location.approximateGeo.latitude,
-              longitude: draft.location.approximateGeo.longitude,
-            },
-          }
-        : {}),
-    },
+    location: toPublicLocationDto(draft.location),
     cost: toPublicCostDto(draft.cost),
     amenities: draft.amenities ?? [],
     details: toPublicDetailsDto(draft.details),
@@ -265,79 +257,208 @@ export const toPublicListingDto = (
   return PublicListingDtoSchema.parse(dto);
 };
 
-const toPublicCostDto = (cost: StoredListing['draft']['cost']): PublicCostDto => ({
-  ...(cost?.baseRentRupees !== undefined ? { baseRentRupees: cost.baseRentRupees } : {}),
-  ...(cost?.depositRupees !== undefined ? { depositRupees: cost.depositRupees } : {}),
-  ...(cost?.maintenanceRupees !== undefined ? { maintenanceRupees: cost.maintenanceRupees } : {}),
-  ...(cost?.mealChargeRupees !== undefined ? { mealChargeRupees: cost.mealChargeRupees } : {}),
-  ...(cost?.electricityMethod !== undefined ? { electricityMethod: cost.electricityMethod } : {}),
-  ...(cost?.electricityFixedRupees !== undefined
-    ? { electricityFixedRupees: cost.electricityFixedRupees }
-    : {}),
-  ...(cost?.waterRupees !== undefined ? { waterRupees: cost.waterRupees } : {}),
-  ...(cost?.wifiRupees !== undefined ? { wifiRupees: cost.wifiRupees } : {}),
-  ...(cost?.otherRecurringCharges !== undefined
-    ? { otherRecurringCharges: cost.otherRecurringCharges }
-    : {}),
-  currency: 'INR',
-});
+const toPublicLocationDto = (location: StoredListing['draft']['location']) => {
+  const address = location?.address;
+  return PublicLocationDtoSchema.parse({
+    ...optionalField(PublicLocationDtoSchema.shape.city, 'city', address?.city),
+    ...optionalField(PublicLocationDtoSchema.shape.locality, 'locality', address?.locality),
+    ...optionalField(PublicLocationDtoSchema.shape.state, 'state', address?.state),
+    ...optionalField(
+      PublicLocationDtoSchema.shape.publicLocationLabel,
+      'publicLocationLabel',
+      location?.publicLocationLabel,
+    ),
+    ...optionalField(PublicLocationDtoSchema.shape.approximateGeo, 'approximateGeo', {
+      latitude: location?.approximateGeo?.latitude,
+      longitude: location?.approximateGeo?.longitude,
+    }),
+  });
+};
 
-const toPublicDetailsDto = (
-  details: StoredListing['draft']['details'],
-): PublicListingDetailsDto => ({
-  ...(details?.furnishing !== undefined ? { furnishing: details.furnishing } : {}),
-  ...(details?.availabilityDate !== undefined
-    ? { availabilityDate: details.availabilityDate }
-    : {}),
-  ...(details?.minimumStayMonths !== undefined
-    ? { minimumStayMonths: details.minimumStayMonths }
-    : {}),
-  ...(details?.noticePeriodDays !== undefined
-    ? { noticePeriodDays: details.noticePeriodDays }
-    : {}),
-  ...(details?.lockInMonths !== undefined ? { lockInMonths: details.lockInMonths } : {}),
-  ...(details?.roomType !== undefined ? { roomType: details.roomType } : {}),
-  ...(details?.sharingCount !== undefined ? { sharingCount: details.sharingCount } : {}),
-  ...(details?.totalBeds !== undefined ? { totalBeds: details.totalBeds } : {}),
-  ...(details?.availableBeds !== undefined ? { availableBeds: details.availableBeds } : {}),
-  ...(details?.roomAvailable !== undefined ? { roomAvailable: details.roomAvailable } : {}),
-  ...(details?.bedAvailable !== undefined ? { bedAvailable: details.bedAvailable } : {}),
-  ...(details?.unitAvailable !== undefined ? { unitAvailable: details.unitAvailable } : {}),
-  ...(details?.bhk !== undefined ? { bhk: details.bhk } : {}),
-  ...(details?.roomCount !== undefined ? { roomCount: details.roomCount } : {}),
-  ...(details?.bathroomCount !== undefined ? { bathroomCount: details.bathroomCount } : {}),
-  ...(details?.sizeSqFt !== undefined ? { sizeSqFt: details.sizeSqFt } : {}),
-  ...(details?.floor !== undefined ? { floor: details.floor } : {}),
-  ...(details?.totalFloors !== undefined ? { totalFloors: details.totalFloors } : {}),
-  ...(details?.floorsInHouse !== undefined ? { floorsInHouse: details.floorsInHouse } : {}),
-});
+const toPublicCostDto = (cost: StoredListing['draft']['cost']): PublicCostDto =>
+  PublicCostDtoSchema.parse({
+    ...optionalField(
+      PublicCostDtoSchema.shape.baseRentRupees,
+      'baseRentRupees',
+      cost?.baseRentRupees,
+    ),
+    ...optionalField(PublicCostDtoSchema.shape.depositRupees, 'depositRupees', cost?.depositRupees),
+    ...optionalField(
+      PublicCostDtoSchema.shape.maintenanceRupees,
+      'maintenanceRupees',
+      cost?.maintenanceRupees,
+    ),
+    ...optionalField(
+      PublicCostDtoSchema.shape.mealChargeRupees,
+      'mealChargeRupees',
+      cost?.mealChargeRupees,
+    ),
+    ...optionalField(
+      PublicCostDtoSchema.shape.electricityMethod,
+      'electricityMethod',
+      cost?.electricityMethod,
+    ),
+    ...optionalField(
+      PublicCostDtoSchema.shape.electricityFixedRupees,
+      'electricityFixedRupees',
+      cost?.electricityFixedRupees,
+    ),
+    ...optionalField(PublicCostDtoSchema.shape.waterRupees, 'waterRupees', cost?.waterRupees),
+    ...optionalField(PublicCostDtoSchema.shape.wifiRupees, 'wifiRupees', cost?.wifiRupees),
+    ...optionalField(
+      PublicCostDtoSchema.shape.otherRecurringCharges,
+      'otherRecurringCharges',
+      cost?.otherRecurringCharges,
+    ),
+    currency: 'INR',
+  });
+
+const toPublicDetailsDto = (details: StoredListing['draft']['details']): PublicListingDetailsDto =>
+  PublicListingDetailsDtoSchema.parse({
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.furnishing,
+      'furnishing',
+      details?.furnishing,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.availabilityDate,
+      'availabilityDate',
+      details?.availabilityDate,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.minimumStayMonths,
+      'minimumStayMonths',
+      details?.minimumStayMonths,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.noticePeriodDays,
+      'noticePeriodDays',
+      details?.noticePeriodDays,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.lockInMonths,
+      'lockInMonths',
+      details?.lockInMonths,
+    ),
+    ...optionalField(PublicListingDetailsDtoSchema.shape.roomType, 'roomType', details?.roomType),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.sharingCount,
+      'sharingCount',
+      details?.sharingCount,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.totalBeds,
+      'totalBeds',
+      details?.totalBeds,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.availableBeds,
+      'availableBeds',
+      details?.availableBeds,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.roomAvailable,
+      'roomAvailable',
+      details?.roomAvailable,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.bedAvailable,
+      'bedAvailable',
+      details?.bedAvailable,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.unitAvailable,
+      'unitAvailable',
+      details?.unitAvailable,
+    ),
+    ...optionalField(PublicListingDetailsDtoSchema.shape.bhk, 'bhk', details?.bhk),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.roomCount,
+      'roomCount',
+      details?.roomCount,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.bathroomCount,
+      'bathroomCount',
+      details?.bathroomCount,
+    ),
+    ...optionalField(PublicListingDetailsDtoSchema.shape.sizeSqFt, 'sizeSqFt', details?.sizeSqFt),
+    ...optionalField(PublicListingDetailsDtoSchema.shape.floor, 'floor', details?.floor),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.totalFloors,
+      'totalFloors',
+      details?.totalFloors,
+    ),
+    ...optionalField(
+      PublicListingDetailsDtoSchema.shape.floorsInHouse,
+      'floorsInHouse',
+      details?.floorsInHouse,
+    ),
+  });
 
 const toPublicPoliciesDto = (
   policies: StoredListing['draft']['policies'],
-): PublicListingPoliciesDto => ({
-  ...(policies?.genderPolicy !== undefined ? { genderPolicy: policies.genderPolicy } : {}),
-  ...(policies?.tenantPreference !== undefined
-    ? { tenantPreference: policies.tenantPreference }
-    : {}),
-  ...(policies?.familyBachelorPreference !== undefined
-    ? { familyBachelorPreference: policies.familyBachelorPreference }
-    : {}),
-  ...(policies?.meals !== undefined ? { meals: policies.meals } : {}),
-  ...(policies?.cooking !== undefined ? { cooking: policies.cooking } : {}),
-  ...(policies?.smoking !== undefined ? { smoking: policies.smoking } : {}),
-  ...(policies?.pets !== undefined ? { pets: policies.pets } : {}),
-  ...(policies?.curfew !== undefined ? { curfew: policies.curfew } : {}),
-  ...(policies?.visitorPolicy !== undefined ? { visitorPolicy: policies.visitorPolicy } : {}),
-  ...(policies?.bathroomAccess !== undefined ? { bathroomAccess: policies.bathroomAccess } : {}),
-  ...(policies?.kitchenSetup !== undefined ? { kitchenSetup: policies.kitchenSetup } : {}),
-  ...(policies?.utilityChargingMethod !== undefined
-    ? { utilityChargingMethod: policies.utilityChargingMethod }
-    : {}),
-  ...(policies?.parking !== undefined ? { parking: policies.parking } : {}),
-  ...(policies?.houseRules !== undefined ? { houseRules: policies.houseRules } : {}),
-});
+): PublicListingPoliciesDto =>
+  PublicListingPoliciesDtoSchema.parse({
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.genderPolicy,
+      'genderPolicy',
+      policies?.genderPolicy,
+    ),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.tenantPreference,
+      'tenantPreference',
+      policies?.tenantPreference,
+    ),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.familyBachelorPreference,
+      'familyBachelorPreference',
+      policies?.familyBachelorPreference,
+    ),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.meals, 'meals', policies?.meals),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.cooking, 'cooking', policies?.cooking),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.smoking, 'smoking', policies?.smoking),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.pets, 'pets', policies?.pets),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.curfew, 'curfew', policies?.curfew),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.visitorPolicy,
+      'visitorPolicy',
+      policies?.visitorPolicy,
+    ),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.bathroomAccess,
+      'bathroomAccess',
+      policies?.bathroomAccess,
+    ),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.kitchenSetup,
+      'kitchenSetup',
+      policies?.kitchenSetup,
+    ),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.utilityChargingMethod,
+      'utilityChargingMethod',
+      policies?.utilityChargingMethod,
+    ),
+    ...optionalField(PublicListingPoliciesDtoSchema.shape.parking, 'parking', policies?.parking),
+    ...optionalField(
+      PublicListingPoliciesDtoSchema.shape.houseRules,
+      'houseRules',
+      policies?.houseRules,
+    ),
+  });
 
-const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
+const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto | null => {
+  const approximateGeo = optionalValue(
+    PublicLocationDtoSchema.shape.approximateGeo,
+    listing.draft.location?.approximateGeo
+      ? {
+          latitude: listing.draft.location.approximateGeo.latitude,
+          longitude: listing.draft.location.approximateGeo.longitude,
+        }
+      : undefined,
+  );
+  if (!approximateGeo) return null;
   const dto: PublicMapPointDto = {
     listingId: listing.id,
     category: listing.category,
@@ -355,10 +476,7 @@ const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
       ...(listing.draft.location?.publicLocationLabel
         ? { publicLocationLabel: listing.draft.location.publicLocationLabel }
         : {}),
-      approximateGeo: {
-        latitude: listing.draft.location!.approximateGeo!.latitude,
-        longitude: listing.draft.location!.approximateGeo!.longitude,
-      },
+      approximateGeo,
     },
     ...(listing.draft.cost?.baseRentRupees !== undefined
       ? { rentRupees: listing.draft.cost.baseRentRupees }
@@ -367,7 +485,8 @@ const toPublicMapPointDto = (listing: StoredListing): PublicMapPointDto => {
     zeroBrokerage: listing.draft.zeroBrokerageClaimed === true,
     updatedAt: listing.updatedAt.toISOString(),
   };
-  return PublicMapPointDtoSchema.parse(dto);
+  const parsed = PublicMapPointDtoSchema.safeParse(dto);
+  return parsed.success ? parsed.data : null;
 };
 
 const toPublicMediaDto = (asset: StoredMediaAsset, mediaProvider: MediaProvider): PublicMediaDto =>
@@ -444,6 +563,17 @@ const normalizeFilters = (filters: PublicListingFilters): PublicListingFilters =
 
 const uniqueSorted = (values: string[]) =>
   [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+const optionalField = <T>(schema: ZodType<T>, key: string, value: unknown) => {
+  const parsed = optionalValue(schema, value);
+  return parsed === undefined ? {} : { [key]: parsed };
+};
+
+const optionalValue = <T>(schema: ZodType<T>, value: unknown) => {
+  if (value === undefined) return undefined;
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
 
 const redactContactText = (value: string) =>
   value

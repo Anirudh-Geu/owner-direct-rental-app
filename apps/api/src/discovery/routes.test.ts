@@ -176,6 +176,9 @@ describe('Phase 4 public discovery API', () => {
     const defaultExplore = await request(context.app).get(
       '/api/v1/listings/discover?category=all&city=&locality=&state=&maxRent=&zeroBrokerageOnly=true&limit=20',
     );
+    const defaultMap = await request(context.app).get(
+      '/api/v1/listings/map?category=all&city=&locality=&state=&maxRent=&q=&zeroBrokerageOnly=true&limit=100',
+    );
     const badCategory = await request(context.app).get(
       '/api/v1/listings/discover?category=broker_listing&limit=20',
     );
@@ -185,6 +188,11 @@ describe('Phase 4 public discovery API', () => {
       live.id,
     ]);
     expect(defaultExplore.body.data.appliedFilters).toEqual({ zeroBrokerageOnly: true });
+    expect(defaultMap.status).toBe(200);
+    expect(
+      defaultMap.body.data.results.map((item: { listingId: string }) => item.listingId),
+    ).toEqual([live.id]);
+    expect(defaultMap.body.data.appliedFilters).toEqual({ zeroBrokerageOnly: true });
     expect(JSON.stringify(defaultExplore.body.data.results)).not.toMatch(
       /addressLine1|postalCode|ownerId/,
     );
@@ -196,6 +204,64 @@ describe('Phase 4 public discovery API', () => {
     expect(badCategory.body.error.details).toEqual(
       expect.arrayContaining([expect.objectContaining({ path: ['category'] })]),
     );
+  });
+
+  it('keeps Explore Homes and map loading working for legacy live listings with invalid optional public fields', async () => {
+    const context = createDiscoveryTestApp();
+    const owner = token('413', 'owner');
+    await activate(context.app, owner, 'owner');
+    const live = await createListing(context, owner, 'Independent room', {
+      category: 'independent_room',
+      details: {
+        availabilityDate: '2026-10-01T00:00:00.000Z',
+        minimumStayMonths: 0,
+        noticePeriodDays: 30,
+        furnishing: 'semi_furnished',
+        roomAvailable: true,
+      },
+    });
+    context.listings.setListingStatusForTest(live.id, 'live');
+    const stored = await context.listings.findListingById(live.id);
+    if (!stored) throw new Error('listing missing');
+    const legacy = stored as unknown as {
+      draft: {
+        location: {
+          approximateGeo?: { latitude?: unknown; longitude?: unknown };
+          address: Record<string, unknown>;
+        };
+        cost: Record<string, unknown>;
+        details: Record<string, unknown>;
+        policies: Record<string, unknown>;
+      };
+    };
+    legacy.draft.location.approximateGeo = { latitude: 300, longitude: 'not-a-number' };
+    legacy.draft.location.address.city = 123;
+    legacy.draft.cost.baseRentRupees = -1;
+    legacy.draft.cost.wifiRupees = 1.25;
+    legacy.draft.details.availabilityDate = 'not-a-date';
+    legacy.draft.details.roomCount = 0;
+    legacy.draft.details.sizeSqFt = 10;
+    legacy.draft.policies.parking = 'garage';
+
+    const discover = await request(context.app).get(
+      '/api/v1/listings/discover?zeroBrokerageOnly=true&limit=20',
+    );
+    const map = await request(context.app).get(
+      '/api/v1/listings/map?zeroBrokerageOnly=true&limit=100',
+    );
+
+    expect(discover.status).toBe(200);
+    expect(discover.body.data.results.map((item: { id: string }) => item.id)).toEqual([live.id]);
+    expect(discover.body.data.results[0].location).not.toHaveProperty('approximateGeo');
+    expect(discover.body.data.results[0].cost).not.toHaveProperty('baseRentRupees');
+    expect(discover.body.data.results[0].details).not.toHaveProperty('availabilityDate');
+    expect(discover.body.data.results[0].details).not.toHaveProperty('roomCount');
+    expect(discover.body.data.results[0].policies).not.toHaveProperty('parking');
+    expect(JSON.stringify(discover.body.data.results)).not.toMatch(
+      /addressLine1|postalCode|ownerId/,
+    );
+    expect(map.status).toBe(200);
+    expect(map.body.data.results).toEqual([]);
   });
 
   it('applies supported filters, text search and safe cursor rejection', async () => {
@@ -338,6 +404,9 @@ describe('Phase 4 public discovery API', () => {
     const list = await request(context.app)
       .get('/api/v1/me/favorites')
       .set('Authorization', seeker);
+    const physicalBlankCursor = await request(context.app)
+      .get('/api/v1/me/favorites?cursor=&limit=20')
+      .set('Authorization', seeker);
 
     expect(first.status).toBe(201);
     expect(replay.body.data.favorite.id).toBe(first.body.data.favorite.id);
@@ -347,6 +416,56 @@ describe('Phase 4 public discovery API', () => {
       hidden: true,
       hiddenReason: 'not_live',
     });
+    expect(physicalBlankCursor.status).toBe(200);
+    expect(physicalBlankCursor.body.data.results[0]).toMatchObject({
+      listingId: live.id,
+      listing: null,
+      hidden: true,
+      hiddenReason: 'not_live',
+    });
+  });
+
+  it('loads favorites for physical clients when a live favorite has legacy invalid optional public fields', async () => {
+    const context = createDiscoveryTestApp();
+    const owner = token('414', 'owner');
+    const seeker = token('415', 'seeker');
+    await activate(context.app, owner, 'owner');
+    await activate(context.app, seeker, 'seeker');
+    const live = await createListing(context, owner, 'Legacy favorite room', {
+      category: 'independent_room',
+    });
+    context.listings.setListingStatusForTest(live.id, 'live');
+    const stored = await context.listings.findListingById(live.id);
+    if (!stored) throw new Error('listing missing');
+    const legacy = stored as unknown as {
+      draft: {
+        cost: Record<string, unknown>;
+        details: Record<string, unknown>;
+        policies: Record<string, unknown>;
+      };
+    };
+    legacy.draft.cost.depositRupees = -5;
+    legacy.draft.details.floor = 300;
+    legacy.draft.policies.cooking = 'maybe';
+
+    const added = await request(context.app)
+      .post(`/api/v1/me/favorites/${live.id}`)
+      .set('Authorization', seeker);
+    const listed = await request(context.app)
+      .get('/api/v1/me/favorites?cursor=&limit=20')
+      .set('Authorization', seeker);
+
+    expect(added.status).toBe(201);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data.results[0]).toMatchObject({
+      listingId: live.id,
+      hidden: false,
+    });
+    expect(listed.body.data.results[0].listing.id).toBe(live.id);
+    expect(listed.body.data.results[0].listing.cost).not.toHaveProperty('depositRupees');
+    expect(listed.body.data.results[0].listing.details).not.toHaveProperty('floor');
+    expect(listed.body.data.results[0].listing.policies).not.toHaveProperty('cooking');
+    expect(JSON.stringify(listed.body.data.results)).not.toMatch(/addressLine1|postalCode|ownerId/);
   });
 
   it('allowlists public DTO fields across discovery, detail, map, media and favorites', async () => {

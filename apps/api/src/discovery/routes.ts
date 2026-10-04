@@ -132,7 +132,7 @@ export const createDiscoveryRouter = (
 
   router.get('/me/favorites', seekerDiscoveryRateLimit, auth, async (req, res, next) => {
     try {
-      const input = favoriteListQuerySchema.parse(req.query);
+      const input = favoriteListQuerySchema.parse(normalizeOptionalQuery(req.query));
       const data = await service.listFavorites(req.user!, {
         limit: input.limit,
         ...(input.cursor ? { cursor: input.cursor } : {}),
@@ -195,15 +195,23 @@ const routeParam = (value: string | string[] | undefined) =>
 const normalizePublicQuery = (query: Record<string, unknown>) =>
   Object.fromEntries(
     Object.entries(query).flatMap(([key, value]) => {
-      const normalized = normalizePublicQueryValue(key, value);
+      const normalized = normalizeOptionalQueryValue(key, value);
       return normalized === undefined ? [] : [[key, normalized]];
     }),
   );
 
-const normalizePublicQueryValue = (key: string, value: unknown): unknown => {
+const normalizeOptionalQuery = (query: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(query).flatMap(([key, value]) => {
+      const normalized = normalizeOptionalQueryValue(key, value);
+      return normalized === undefined ? [] : [[key, normalized]];
+    }),
+  );
+
+const normalizeOptionalQueryValue = (key: string, value: unknown): unknown => {
   if (Array.isArray(value)) {
     const items = value
-      .map((item) => normalizePublicQueryValue(key, item))
+      .map((item) => normalizeOptionalQueryValue(key, item))
       .filter((item) => item !== undefined);
     return items.length ? items : undefined;
   }

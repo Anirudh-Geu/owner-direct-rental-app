@@ -57,6 +57,32 @@ describe('mobile discovery API client', () => {
     expect(parsed.searchParams.get('limit')).toBe('20');
   });
 
+  it('sends the default physical Explore Homes request without category or blank filters', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      void input;
+      void init;
+      return jsonResponse({
+        ok: true,
+        data: {
+          results: [],
+          appliedFilters: { zeroBrokerageOnly: true },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { discoverListings, getMapListings } = await import('./discoveryApi');
+
+    await discoverListings({ zeroBrokerageOnly: true, limit: 20 });
+    await getMapListings({ zeroBrokerageOnly: true, limit: 100 });
+
+    const discoverUrl = new URL(fetchMock.mock.calls[0]![0] as string);
+    const mapUrl = new URL(fetchMock.mock.calls[1]![0] as string);
+    expect(discoverUrl.pathname).toBe('/api/v1/listings/discover');
+    expect(discoverUrl.search).toBe('?zeroBrokerageOnly=true&limit=20');
+    expect(mapUrl.pathname).toBe('/api/v1/listings/map');
+    expect(mapUrl.search).toBe('?zeroBrokerageOnly=true&limit=100');
+  });
+
   it('does not send text search to the map endpoint', async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       void input;
@@ -82,5 +108,31 @@ describe('mobile discovery API client', () => {
     expect(parsed.searchParams.get('q')).toBeNull();
     expect(parsed.searchParams.get('city')).toBe('Dehradun');
     expect(parsed.searchParams.get('limit')).toBe('100');
+  });
+
+  it('omits a blank favorites cursor from the physical Favorites request', async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      void input;
+      void init;
+      return jsonResponse({
+        ok: true,
+        data: {
+          results: [],
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { listFavorites } = await import('./discoveryApi');
+
+    await listFavorites('firebase-id-token-string', '');
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    const parsed = new URL(url as string);
+    expect(parsed.pathname).toBe('/api/v1/me/favorites');
+    expect(parsed.searchParams.get('cursor')).toBeNull();
+    expect(parsed.searchParams.get('limit')).toBe('20');
+    expect((init as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer firebase-id-token-string',
+    });
   });
 });
